@@ -7,12 +7,11 @@ directory = "./dist"
 not_found_handling = "single-page-application"
 binding = "ASSETS"
 
-# Bindings listos para enlazar desde el panel de Cloudflare (Settings -> Bindings):
-# [[d1_databases]]
-# binding = "DB"
-# database_name = "anida-360-db"
-# database_id = ""
+[[d1_databases]]
+binding = "DB"
+database_name = "anida-360-db"
+database_id = "01d568d5-b3d1-4db9-8ae6-1cf24ca437f9"
 
-# [[r2_buckets]]
-# binding = "BUCKET"
-# bucket_name = "anida-360-media"
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "anida-360-media"
