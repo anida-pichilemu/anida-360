@@ -1,0 +1,8 @@
+{
+  "name": "ANIDA 360° — Cartografía Bioacústica del Secano Costero",
+  "description": "Cartografía bioacústica inmersiva en 360° y motor neuronal en navegador para los paisajes sonoros del Secano Costero chileno.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

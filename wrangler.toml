@@ -1,0 +1,36 @@
+# ==============================================================================
+# ANIDA 360° — Configuración de Despliegue en Cloudflare Pages + Workers
+# Flujo: GitHub -> Cloudflare Pages (assets estáticos en dist/ + /functions)
+# ==============================================================================
+
+name = "anida-360"
+compatibility_date = "2025-01-01"
+pages_build_output_dir = "dist"
+
+# Variables públicas disponibles en los Workers
+[vars]
+ENVIRONMENT = "production"
+DEFAULT_MODEL_KEY = "birdnet.onnx"
+
+# ------------------------------------------------------------------------------
+# R2 Object Storage (Audios .wav/.mp3, pasaje.json y modelo birdnet.onnx)
+# Para activar:
+#   1. Ejecuta: npx wrangler r2 bucket create anida-360-media
+#   2. Descomenta el bloque [[r2_buckets]] abajo
+# ------------------------------------------------------------------------------
+# [[r2_buckets]]
+# binding = "BUCKET"
+# bucket_name = "anida-360-media"
+# preview_bucket_name = "anida-360-media-preview"
+
+# ------------------------------------------------------------------------------
+# Cloudflare D1 (Base de datos SQLite distribuida para catálogo de pasajes)
+# Para activar:
+#   1. Ejecuta: npx wrangler d1 create anida-360-db
+#   2. Ejecuta: npx wrangler d1 execute anida-360-db --file=./schema.sql
+#   3. Descomenta el bloque [[d1_databases]] y reemplaza database_id
+# ------------------------------------------------------------------------------
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "anida-360-db"
+# database_id = "00000000-0000-0000-0000-000000000000"
