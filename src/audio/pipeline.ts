@@ -1,5 +1,8 @@
+import { buscarFichaEspecie } from '../data/especiesCatalogo';
 import type {
   EspecieTerritorial,
+  FichaEspecie,
+  ModoEspectral,
   PasajeJSON,
   ProgresoProcesamiento,
   VentanaAcustica,
@@ -7,7 +10,6 @@ import type {
 import {
   decodificarYSegmentarAudio,
   HOP_SECONDS,
-  TARGET_SAMPLE_RATE,
   WINDOW_SECONDS,
 } from './audioDecoder';
 import type { EventoVocalProgramado } from './demoSynth';
@@ -19,6 +21,8 @@ export interface OpcionesPipeline {
   titulo: string;
   localidad: string;
   descripcion: string;
+  modoEspectral?: ModoEspectral;
+  preservarSampleRateNativo?: boolean;
   especiesReferencia?: EspecieTerritorial[];
   eventosProgramados?: EventoVocalProgramado[];
   customModelBuffer?: ArrayBuffer | null;
@@ -28,7 +32,7 @@ export interface OpcionesPipeline {
 
 /**
  * Pipeline bioacústico de alta resolución temporal en navegador:
- * Audio -> OfflineAudioContext (48kHz mono, micro-ventanas continuas de 30 ms / hop 0.03 s)
+ * Audio -> Decodificación (48 kHz audible o sampleRate nativo 96/192 kHz en modo ultrasónico)
  * -> FFT Radix-2 (Centroide, Dispersión, Flujo Espectral, Amplitud) + ONNX opcional
  * -> Espacio de Timbre 3D directo -> PasajeJSON
  */
@@ -41,6 +45,8 @@ export async function procesarPasajeAudio(
     titulo,
     localidad,
     descripcion,
+    modoEspectral = 'audible',
+    preservarSampleRateNativo = modoEspectral === 'ultrasonico',
     especiesReferencia = [],
     eventosProgramados,
     customModelBuffer = null,
@@ -51,15 +57,22 @@ export async function procesarPasajeAudio(
   onProgress?.({
     etapa: 'decodificando',
     progreso: 0.08,
-    detalle: 'Decodificando y remuestreando a 48.000 Hz mono…',
+    detalle:
+      modoEspectral === 'ultrasonico'
+        ? 'Leyendo tasa de muestreo nativa (96/192 kHz) para banda ultrasónica…'
+        : 'Decodificando y remuestreando a 48.000 Hz mono…',
   });
 
-  const segmentado = await decodificarYSegmentarAudio(audioInput, (pct) => {
-    onProgress?.({
-      etapa: 'decodificando',
-      progreso: 0.08 + pct * 0.25,
-      detalle: 'Segmentando pasaje en micro-ventanas continuas de 30 ms…',
-    });
+  const segmentado = await decodificarYSegmentarAudio(audioInput, {
+    modoEspectral,
+    preservarSampleRateNativo,
+    onProgress: (pct) => {
+      onProgress?.({
+        etapa: 'decodificando',
+        progreso: 0.08 + pct * 0.25,
+        detalle: 'Segmentando pasaje en micro-ventanas continuas de 30 ms…',
+      });
+    },
   });
 
   onAudioDecoded?.(segmentado.sourceBuffer);
@@ -67,11 +80,16 @@ export async function procesarPasajeAudio(
   onProgress?.({
     etapa: 'inferencia',
     progreso: 0.35,
-    detalle: 'Calculando Centroide, Dispersión y Flujo Espectral por micro-ventana…',
+    detalle:
+      modoEspectral === 'ultrasonico'
+        ? `Analizando espectro 20 kHz – ${Math.round(segmentado.sampleRate / 2000)} kHz…`
+        : 'Calculando Centroide, Dispersión y Flujo Espectral por micro-ventana…',
   });
 
   const inferencia = await inferirLotesBioacusticos(segmentado.ventanas, {
     monoSignal: segmentado.monoSignal,
+    sampleRate: segmentado.sampleRate,
+    modoEspectral,
     especiesReferencia,
     customModelBuffer,
     onProgress: (pct) => {
@@ -79,7 +97,7 @@ export async function procesarPasajeAudio(
         etapa: 'inferencia',
         progreso: 0.35 + pct * 0.4,
         detalle:
-          customModelBuffer
+          customModelBuffer && modoEspectral !== 'ultrasonico'
             ? 'Analizando micro-ventanas de 30 ms e inferencia ONNX…'
             : 'Extrayendo espacio de timbre continuo (30 ms)…',
       });
@@ -122,7 +140,7 @@ export async function procesarPasajeAudio(
         const dentroDeBurst = eventosProgramados.some(
           (ev) => tCentro >= ev.tInicio && tCentro <= ev.tFin,
         );
-        if (dentroDeBurst && item.energiaAgudos >= 0.32) {
+        if (dentroDeBurst && item.energiaAgudos >= 0.3) {
           item.capa = 'aves';
         }
       }
@@ -143,6 +161,7 @@ export async function procesarPasajeAudio(
   let bosqueCount = 0;
   let atmosferaCount = 0;
   let eventosVocales = 0;
+  const fichasEspecies: Record<string, FichaEspecie> = {};
 
   const ventanas: VentanaAcustica[] = segmentado.ventanas.map((seg, idx) => {
     const info = inferencia.analisis[idx];
@@ -150,7 +169,20 @@ export async function procesarPasajeAudio(
     else if (info.capa === 'bosque') bosqueCount++;
     else atmosferaCount++;
 
-    if (info.etiqueta) eventosVocales++;
+    if (info.etiqueta) {
+      eventosVocales++;
+      if (!fichasEspecies[info.etiqueta]) {
+        const ficha = buscarFichaEspecie(
+          info.etiqueta,
+          undefined,
+          info.centroideHz,
+          info.especieCientifica,
+        );
+        if (ficha) {
+          fichasEspecies[info.etiqueta] = ficha;
+        }
+      }
+    }
 
     return {
       id: seg.id,
@@ -182,10 +214,13 @@ export async function procesarPasajeAudio(
     localidad,
     descripcion,
     duracionSeg: Number(segmentado.duracionSeg.toFixed(2)),
-    sampleRate: TARGET_SAMPLE_RATE,
+    sampleRate: segmentado.sampleRate,
     ventanaSeg: WINDOW_SECONDS,
     saltoSeg: HOP_SECONDS,
     motor: inferencia.motor,
+    modoEspectral,
+    tipoRegistro: 'pasaje',
+    fichasEspecies,
     creadoEn: new Date().toISOString(),
     estadisticas: {
       totalVentanas: ventanas.length,
@@ -229,6 +264,15 @@ export function validarPasajeJSON(raw: unknown): PasajeJSON {
     ventanaSeg: Number(obj.ventanaSeg || 3),
     saltoSeg: Number(obj.saltoSeg || 0.5),
     motor: obj.motor || 'preprocesado',
+    modoEspectral:
+      obj.modoEspectral === 'ultrasonico' ||
+      (Number(obj.sampleRate || 48000) >= 88200 &&
+        obj.ventanas.some((v) => v.centroideHz >= 20000))
+        ? 'ultrasonico'
+        : 'audible',
+    tipoRegistro: obj.tipoRegistro === 'especie' ? 'especie' : 'pasaje',
+    especiePrincipal: obj.especiePrincipal,
+    fichasEspecies: obj.fichasEspecies,
     creadoEn: obj.creadoEn || new Date().toISOString(),
     estadisticas: obj.estadisticas || {
       totalVentanas: obj.ventanas.length,
@@ -240,3 +284,4 @@ export function validarPasajeJSON(raw: unknown): PasajeJSON {
     ventanas: obj.ventanas,
   };
 }
+

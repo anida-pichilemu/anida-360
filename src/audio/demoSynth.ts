@@ -235,3 +235,176 @@ export function generarAudioTerritorioWav(territorio: TerritorioSecano): {
     eventosProgramados,
   };
 }
+
+export const ESPECIES_ULTRASONICAS_SECANO: EspecieTerritorial[] = [
+  {
+    nombreComun: 'Murciélago orejudo chileno',
+    nombreCientifico: 'Histiotus montanus',
+    frecuenciaBaseHz: 38000,
+    patron: 'pulso',
+  },
+  {
+    nombreComun: 'Murciélago cola de ratón',
+    nombreCientifico: 'Tadarida brasiliensis',
+    frecuenciaBaseHz: 35000,
+    patron: 'silbido',
+  },
+  {
+    nombreComun: 'Murciélago colorado',
+    nombreCientifico: 'Lasiurus varius',
+    frecuenciaBaseHz: 52000,
+    patron: 'trino',
+  },
+  {
+    nombreComun: 'Murciélago orejas de ratón',
+    nombreCientifico: 'Myotis chiloensis',
+    frecuenciaBaseHz: 65000,
+    patron: 'pulso',
+  },
+];
+
+export const TERRITORIO_ULTRASONICO_DEMO: TerritorioSecano = {
+  id: 'demo-ultrasonico-quebrada-nocturna',
+  localidad: 'Cáhuil · Quebrada Nocturna',
+  titulo: 'Ecolocalización Nocturna (35 kHz – 65 kHz)',
+  ecosistema: 'Corredor aéreo nocturno de quirópteros e insectos estriduladores',
+  coordenadasGeo: '34°29′11″S 72°01′02″W',
+  descripcion:
+    'Síntesis ultrasónica de alta frecuencia a 192.000 Hz que modela pulsos FM descendentes de murciélagos nativos del Secano Costero y estridulaciones nocturnas invisibles al oído humano.',
+  duracionDemoSeg: 14,
+  perfilAcustico: {
+    oleaje: 0.1,
+    viento: 0.15,
+    bosque: 0.25,
+    aves: 0.95,
+  },
+  especies: ESPECIES_ULTRASONICAS_SECANO,
+};
+
+/**
+ * Genera una grabación ultrasónica sintética a 192.000 Hz mono con pulsos reales de
+ * ecolocalización entre 35 kHz y 65 kHz (plus armónicos hasta 84 kHz) para probar
+ * el modo "Espectro Ultrasónico" y la escucha ralentizada 0.15x sin necesidad de subir archivo.
+ */
+export function generarAudioUltrasonicoDemoWav(): {
+  wavBuffer: ArrayBuffer;
+  audioBuffer: AudioBuffer;
+  objectUrl: string;
+  duracionExactaSeg: number;
+  eventosProgramados: EventoVocalProgramado[];
+  sampleRate: number;
+} {
+  const ULTRA_SR = 192000;
+  const duracionExactaSeg = 14;
+  const totalSamples = duracionExactaSeg * ULTRA_SR;
+  const out = new Float32Array(totalSamples);
+  const rand = crearPrng(84921);
+
+  // Piso nocturno de banda alta muy sutil (20 - 30 kHz) para insectos nocturnos
+  let hpPrev = 0;
+  let prevIn = 0;
+  for (let i = 0; i < totalSamples; i++) {
+    const t = i / ULTRA_SR;
+    const white = rand() * 2 - 1;
+    // Filtro pasa-altos simple para mantener limpia la banda audible
+    const hp = 0.85 * (hpPrev + white - prevIn);
+    hpPrev = hp;
+    prevIn = white;
+
+    // Estridulación sutil nocturna alrededor de 24 kHz - 29 kHz
+    const mod = Math.pow(0.5 + 0.5 * Math.sin(2 * Math.PI * 3.2 * t), 4);
+    const katydid = Math.sin(2 * Math.PI * (25500 + 2200 * Math.sin(t * 7)) * t) * 0.045 * mod;
+    out[i] = hp * 0.015 + katydid;
+  }
+
+  // Pulsos FM de ecolocalización entre 35 kHz y 65 kHz (con barridos hasta 78 kHz)
+  const eventosProgramados: EventoVocalProgramado[] = [];
+  const centrosSec = [1.5, 3.0, 4.5, 6.2, 7.8, 9.4, 11.0, 12.6];
+
+  for (let e = 0; e < centrosSec.length; e++) {
+    const tCentro = centrosSec[e];
+    const especie = ESPECIES_ULTRASONICAS_SECANO[e % ESPECIES_ULTRASONICAS_SECANO.length];
+    const numPulsos = especie.patron === 'trino' ? 7 : 5;
+    const durPulsoSec = 0.018;
+    const intervaloSec = 0.055;
+    const durTotalSec = (numPulsos - 1) * intervaloSec + durPulsoSec;
+    const tInicio = Math.max(0.1, tCentro - durTotalSec * 0.5);
+
+    for (let p = 0; p < numPulsos; p++) {
+      const pulseStartSec = tInicio + p * intervaloSec;
+      const startSample = Math.floor(pulseStartSec * ULTRA_SR);
+      const len = Math.floor(durPulsoSec * ULTRA_SR);
+
+      // Barrido FM descendente clásico de quirópteros (ej. 65 kHz -> 42 kHz o 52 kHz -> 35 kHz)
+      const fStart = Math.min(82000, especie.frecuenciaBaseHz * (1.22 + rand() * 0.1));
+      const fEnd = Math.max(30000, especie.frecuenciaBaseHz * 0.78);
+      let phase = 0;
+
+      for (let i = 0; i < len; i++) {
+        const idx = startSample + i;
+        if (idx < 0 || idx >= totalSamples) continue;
+        const u = i / len;
+        const env = Math.sin(Math.PI * u);
+        const f = fStart + (fEnd - fStart) * Math.pow(u, 0.75);
+        phase += (2 * Math.PI * f) / ULTRA_SR;
+        const secondHarmonic = f * 1.4 < 92000 ? 0.22 * Math.sin(phase * 1.4) : 0;
+        out[idx] += (Math.sin(phase) + secondHarmonic) * env * 0.52;
+      }
+    }
+
+    eventosProgramados.push({
+      id: e,
+      tInicio: Number(tInicio.toFixed(3)),
+      tFin: Number((tInicio + durTotalSec).toFixed(3)),
+      tCentro,
+      especie,
+    });
+  }
+
+  let peak = 0.001;
+  for (let i = 0; i < out.length; i++) {
+    const a = Math.abs(out[i]);
+    if (a > peak) peak = a;
+  }
+  const gain = 0.85 / peak;
+  for (let i = 0; i < out.length; i++) {
+    out[i] *= gain;
+  }
+
+  const wavBuffer = codificarWavMono(out, ULTRA_SR);
+  const blob = new Blob([wavBuffer], { type: 'audio/wav' });
+  const objectUrl = URL.createObjectURL(blob);
+
+  let audioBuffer: AudioBuffer;
+  try {
+    audioBuffer = new AudioBuffer({
+      length: totalSamples,
+      numberOfChannels: 1,
+      sampleRate: ULTRA_SR,
+    });
+    audioBuffer.getChannelData(0).set(out);
+  } catch {
+    // Fallback seguro si el navegador restringe AudioBuffer > 96 kHz
+    const srFallback = 96000;
+    const lenFallback = duracionExactaSeg * srFallback;
+    audioBuffer = new AudioBuffer({
+      length: lenFallback,
+      numberOfChannels: 1,
+      sampleRate: srFallback,
+    });
+    const dst = audioBuffer.getChannelData(0);
+    for (let i = 0; i < lenFallback; i++) {
+      dst[i] = out[Math.min(totalSamples - 1, i * 2)];
+    }
+  }
+
+  return {
+    wavBuffer,
+    audioBuffer,
+    objectUrl,
+    duracionExactaSeg,
+    eventosProgramados,
+    sampleRate: ULTRA_SR,
+  };
+}
+

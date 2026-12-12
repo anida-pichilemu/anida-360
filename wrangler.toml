@@ -1,6 +1,18 @@
 name = "anida-360"
+main = "src/worker.ts"
 compatibility_date = "2025-01-01"
 
 [assets]
 directory = "./dist"
 not_found_handling = "single-page-application"
+binding = "ASSETS"
+
+# Bindings listos para enlazar desde el panel de Cloudflare (Settings -> Bindings):
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "anida-360-db"
+# database_id = ""
+
+# [[r2_buckets]]
+# binding = "BUCKET"
+# bucket_name = "anida-360-media"

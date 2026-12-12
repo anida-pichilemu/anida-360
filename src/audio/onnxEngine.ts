@@ -98,6 +98,8 @@ export async function inferirLotesBioacusticos(
   ventanas: Array<{ id: number; muestras: Float32Array }>,
   opciones: {
     monoSignal?: Float32Array;
+    sampleRate?: number;
+    modoEspectral?: 'audible' | 'ultrasonico';
     especiesReferencia?: EspecieTerritorial[];
     customModelBuffer?: ArrayBuffer | null;
     modelUrl?: string;
@@ -107,6 +109,8 @@ export async function inferirLotesBioacusticos(
 ): Promise<ResultadoInferenciaLotes> {
   const {
     monoSignal,
+    sampleRate = 48000,
+    modoEspectral = 'audible',
     especiesReferencia = [],
     customModelBuffer = null,
     modelUrl = DEFAULT_MODEL_URL,
@@ -116,13 +120,32 @@ export async function inferirLotesBioacusticos(
 
   onProgress?.(0.05);
 
-  const analisis = await analizarMicroVentanasEspectrales(
-    ventanas,
-    especiesReferencia,
-    (pct) => onProgress?.(0.05 + pct * 0.6),
-  );
+  // En modo ultrasónico (96/192 kHz) usamos exclusivamente el análisis espectral de banda alta
+  if (modoEspectral === 'ultrasonico') {
+    const analisis = await analizarMicroVentanasEspectrales(ventanas, {
+      sampleRate,
+      modoEspectral,
+      especiesReferencia,
+      onProgress: (pct) => onProgress?.(0.05 + pct * 0.95),
+    });
+    onProgress?.(1);
+    return {
+      motor: 'espectral-webaudio',
+      vectores: analisis.map((a) => a.vectorCaracteristicas),
+      analisis,
+    };
+  }
 
-  const onnxLoaded = await obtenerSesionONNX(customModelBuffer, modelUrl);
+  // Ejecutar análisis de micro-ventanas (30 ms) y carga neuronal BirdNET ONNX en paralelo
+  const [analisis, onnxLoaded] = await Promise.all([
+    analizarMicroVentanasEspectrales(ventanas, {
+      sampleRate,
+      modoEspectral,
+      especiesReferencia,
+      onProgress: (pct) => onProgress?.(0.05 + pct * 0.6),
+    }),
+    obtenerSesionONNX(customModelBuffer, modelUrl),
+  ]);
 
   if (!onnxLoaded || !monoSignal || monoSignal.length < WINDOW_SAMPLES) {
     onProgress?.(1);

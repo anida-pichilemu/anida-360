@@ -261,10 +261,17 @@ export function construirCacheEspectral(buffer: AudioBuffer): CacheEspectralPasa
   };
 }
 
-export function calcularFrecuenciaCorteHz(aislamientoPct: number): number {
+export function calcularFrecuenciaCorteHz(
+  aislamientoPct: number,
+  modoEspectral: 'audible' | 'ultrasonico' = 'audible',
+): number {
   if (aislamientoPct <= 0) return 0;
-  // Rango solicitado: 800 Hz a 2200 Hz (por defecto ~1200 Hz en 29%-35%)
   const t = Math.min(1, Math.max(0, aislamientoPct / 100));
+  if (modoEspectral === 'ultrasonico') {
+    // Filtro pasa-altos ultrasónico: 20.000 Hz a 46.000 Hz
+    return Math.round(20000 + t * 26000);
+  }
+  // Rango audible: 800 Hz a 2200 Hz (por defecto ~1200 Hz en 29%-35%)
   return Math.round(800 + t * 1400);
 }
 
@@ -276,6 +283,7 @@ export function aplicarLimpiezaInstantanea(
   ventanasBase: VentanaAcustica[],
   cache: CacheEspectralPasaje | null,
   aislamientoPct: number,
+  modoEspectral: 'audible' | 'ultrasonico' = 'audible',
 ): VentanaAcustica[] {
   if (aislamientoPct <= 0.5) {
     return ventanasBase.map((v) => ({
@@ -285,11 +293,11 @@ export function aplicarLimpiezaInstantanea(
   }
 
   const nivel = Math.min(1, Math.max(0, aislamientoPct / 100));
-  const cutoffHz = calcularFrecuenciaCorteHz(aislamientoPct);
+  const cutoffHz = calcularFrecuenciaCorteHz(aislamientoPct, modoEspectral);
 
-  // Fallback si se cargó un pasaje.json sin buffer de audio
-  if (!cache || cache.numFrames !== ventanasBase.length) {
-    const minAmp = 0.1 + nivel * 0.38;
+  // Fallback si se cargó un pasaje.json sin buffer de audio o en modo ultrasónico
+  if (!cache || cache.numFrames !== ventanasBase.length || modoEspectral === 'ultrasonico') {
+    const minAmp = 0.08 + nivel * 0.36;
     return ventanasBase.map((v) => {
       const amp = v.amplitud ?? v.actividadVocal;
       const activa = v.centroideHz >= cutoffHz * 0.92 && amp >= minAmp;

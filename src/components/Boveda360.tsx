@@ -3,12 +3,24 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import {
   ArrowLeft,
+  BookOpen,
+  ChevronDown,
+  ChevronUp,
+  CloudUpload,
+  Download,
   Eraser,
   Eye,
+  Feather,
+  FileDown,
+  Focus,
+  Gauge,
   Lasso,
   MousePointerClick,
+  Pause,
+  Play,
   RotateCcw,
   SlidersHorizontal,
+  Tag,
   Undo2,
 } from 'lucide-react';
 import {
@@ -26,8 +38,30 @@ import {
   construirCacheEspectral,
   generarAudioLimpioBuffer,
 } from '../audio/bioacousticCleaner';
-import type { CapaAcustica, PasajeJSON, TerritorioSecano, VentanaAcustica } from '../types/bioacustica';
-import { BarraFlotante } from './BarraFlotante';
+import {
+  construirMatematicaCompletaPasaje,
+  generarCsvMatematicaPuntos,
+} from '../audio/mathExporter';
+import {
+  construirPasajeIndividualEspecie,
+  detectarEspeciesEnPasaje,
+  extraerAudioEspecieBuffer,
+  mapearTiempoEspecieAOriginal,
+  type EspecieDetectadaResumen,
+  type SegmentoTimelineMap,
+} from '../audio/speciesExtractor';
+import { buscarFichaEspecie } from '../data/especiesCatalogo';
+import type {
+  CapaAcustica,
+  FichaEspecie,
+  PasajeJSON,
+  TerritorioSecano,
+  TipoRegistroPasaje,
+  VentanaAcustica,
+} from '../types/bioacustica';
+import { BarraFlotante, type PerfilVistaBoveda } from './BarraFlotante';
+import { FichaEspecieCard } from './FichaEspecieCard';
+import { LogoAnida } from './LogoAnida';
 
 export type ModoLimpieza = 'auto' | 'seleccion' | 'pincel' | 'lazo';
 
@@ -37,12 +71,26 @@ interface HistorialLimpiezaItem {
 }
 
 interface Boveda360Props {
+  perfilVista?: PerfilVistaBoveda;
   pasaje: PasajeJSON;
   audioUrl: string | null;
   audioBuffer?: AudioBuffer | null;
   territorios: TerritorioSecano[];
   onVolverCatalogo: () => void;
   onCambiarTerritorio: (territorioId: string) => void;
+  adminAutenticado?: boolean;
+  onAbrirPublicarR2?: (
+    pasajeLimpio: PasajeJSON,
+    bufferLimpio: AudioBuffer | null,
+    meta?: {
+      tipoRegistro?: TipoRegistroPasaje;
+      especieNombre?: string;
+      especieCientifica?: string;
+      fichaEspecie?: FichaEspecie;
+    },
+  ) => void;
+  onAbrirAdmin?: () => void;
+  onAbrirBitacora?: () => void;
 }
 
 interface EtiquetaProyectada {
@@ -82,17 +130,28 @@ interface TooltipNodo {
   activa: boolean;
 }
 
-const COLOR_GRAVES = new THREE.Color('#8ba89c'); // Verde salvia (graves / bosque)
-const COLOR_MEDIOS = new THREE.Color('#c8a642'); // Dorado luminoso (medios)
-const COLOR_AGUDOS = new THREE.Color('#f7f4eb'); // Marfil / ámbar brillante (trinos agudos)
+const COLOR_MEDIOS = new THREE.Color('#c8a642'); // Dorado luminoso (medios / hover)
+const COLOR_AGUDOS = new THREE.Color('#f7f4eb'); // Marfil (hover activo)
+const COLOR_HZ_ESMERALDA = new THREE.Color('#2ecc71'); // < 1500 Hz
+const COLOR_HZ_TURQUESA = new THREE.Color('#00d2d3'); // 1500 - 3000 Hz
+const COLOR_HZ_DORADO = new THREE.Color('#feca57'); // 3000 - 5500 Hz
+const COLOR_HZ_CORAL = new THREE.Color('#ff6b6b'); // 5500 - 8500 Hz
+const COLOR_HZ_MAGENTA = new THREE.Color('#ff9ff3'); // > 8500 Hz
+
+// Paleta Espectro Ultrasónico (20 kHz – 96 kHz): Índigo, Ultravioleta, Magenta y Blanco Estelar
+const COLOR_ULTRA_INDIGO = new THREE.Color('#6366f1'); // 20 - 35 kHz
+const COLOR_ULTRA_VIOLETA = new THREE.Color('#8b5cf6'); // 35 - 55 kHz
+const COLOR_ULTRA_MAGENTA = new THREE.Color('#d946ef'); // 55 - 75 kHz
+const COLOR_ULTRA_ESTELAR = new THREE.Color('#f8fafc'); // > 75 kHz
+
 const COLOR_TENUE = new THREE.Color('#13251e');
 const COLOR_SILENCIADO = new THREE.Color('#2c443b');
-const COLOR_NODO_ACTIVO = new THREE.Color('#fff6d6');
+const _tmpSparkleColor = new THREE.Color();
 
 const SPHERE_MIN_RADIUS = 15;
 const SPHERE_MAX_RADIUS = 32;
 const ASTROLABIO_RADIUS = 35;
-const TRAIL_MAX_POINTS = 22;
+const TRAIL_MAX_POINTS = 30;
 
 const FOV_DEFAULT = 80;
 const ZOOM_DEFAULT = 46;
@@ -283,21 +342,45 @@ function proyectarPuntosEsfera360(
 }
 
 /**
- * Gradiente continuo según frecuencia dominante:
- * Verde salvia (#8ba89c) en graves -> Dorado (#c8a642) en medios -> Marfil brillante (#f7f4eb) en agudos.
+ * Color cromático saturado por banda de frecuencia:
+ * < 1500 Hz: Verde esmeralda (#2ecc71)
+ * 1500 – 3000 Hz: Turquesa / Cian (#00d2d3)
+ * 3000 – 5500 Hz: Dorado intenso (#feca57)
+ * 5500 – 8500 Hz: Coral / Naranja luminoso (#ff6b6b)
+ * > 8500 Hz: Violeta / Magenta estelar (#ff9ff3)
  */
-function colorGradienteFrecuencia(centroideHz: number, target = new THREE.Color()): THREE.Color {
-  const minLog = Math.log2(120);
-  const maxLog = Math.log2(6200);
-  const currLog = Math.log2(THREE.MathUtils.clamp(centroideHz, 120, 6200));
-  const u = THREE.MathUtils.clamp((currLog - minLog) / (maxLog - minLog), 0, 1);
-
-  if (u <= 0.48) {
-    target.copy(COLOR_GRAVES).lerp(COLOR_MEDIOS, u / 0.48);
-  } else {
-    target.copy(COLOR_MEDIOS).lerp(COLOR_AGUDOS, (u - 0.48) / 0.52);
+function colorDestelloFrecuencia(
+  centroideHz: number,
+  target = new THREE.Color(),
+  esUltrasonico = false,
+): THREE.Color {
+  if (esUltrasonico) {
+    if (centroideHz < 35000) return target.copy(COLOR_ULTRA_INDIGO);
+    if (centroideHz < 55000) return target.copy(COLOR_ULTRA_VIOLETA);
+    if (centroideHz < 75000) return target.copy(COLOR_ULTRA_MAGENTA);
+    return target.copy(COLOR_ULTRA_ESTELAR);
   }
-  return target;
+  if (centroideHz < 1500) {
+    return target.copy(COLOR_HZ_ESMERALDA);
+  }
+  if (centroideHz < 3000) {
+    return target.copy(COLOR_HZ_TURQUESA);
+  }
+  if (centroideHz < 5500) {
+    return target.copy(COLOR_HZ_DORADO);
+  }
+  if (centroideHz < 8500) {
+    return target.copy(COLOR_HZ_CORAL);
+  }
+  return target.copy(COLOR_HZ_MAGENTA);
+}
+
+function colorGradienteFrecuencia(
+  centroideHz: number,
+  target = new THREE.Color(),
+  esUltrasonico = false,
+): THREE.Color {
+  return colorDestelloFrecuencia(centroideHz, target, esUltrasonico);
 }
 
 function detectarSoftwareWebGL(): boolean {
@@ -480,13 +563,25 @@ function mascarasIguales(a: boolean[], b: boolean[]): boolean {
 }
 
 export const Boveda360: React.FC<Boveda360Props> = ({
+  perfilVista = 'paisajes',
   pasaje,
   audioUrl,
   audioBuffer = null,
   territorios,
   onVolverCatalogo,
   onCambiarTerritorio,
+  adminAutenticado = false,
+  onAbrirPublicarR2,
+  onAbrirAdmin,
+  onAbrirBitacora,
 }) => {
+  const esUltrasonico =
+    perfilVista === 'ultrasonico' || pasaje.modoEspectral === 'ultrasonico';
+  const esEstudio = perfilVista === 'estudio';
+  const modoEspectralActivo: 'audible' | 'ultrasonico' = esUltrasonico
+    ? 'ultrasonico'
+    : 'audible';
+
   const mountRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -497,6 +592,7 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     offsetSec: 0,
     pausedAt: 0,
     duracion: pasaje.duracionSeg,
+    playbackRate: 1.0,
   });
   const htmlClockRef = useRef({
     playing: false,
@@ -505,8 +601,21 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     anchorPerfMs: 0,
   });
 
+  const [ventanasPasaje, setVentanasPasaje] = useState<VentanaAcustica[]>(() => pasaje.ventanas);
+  const [fichasOverrides, setFichasOverrides] = useState<Record<string, FichaEspecie>>(
+    () => pasaje.fichasEspecies ?? {},
+  );
+  const [mostrarNombres3D, setMostrarNombres3D] = useState(true);
+  const [mostrarFicha, setMostrarFicha] = useState(true);
+  const [especieSeleccionadaNombre, setEspecieSeleccionadaNombre] = useState<string | null>(null);
+  const [especieAislada, setEspecieAislada] = useState<string | null>(null);
+  const [mostrarPanelEspecies, setMostrarPanelEspecies] = useState(true);
+  const [reproduciendoAislada, setReproduciendoAislada] = useState(false);
+  const [exportandoEspecie, setExportandoEspecie] = useState<string | null>(null);
+
   const [reproduciendo, setReproduciendo] = useState(false);
   const [tiempoActual, setTiempoActual] = useState(0);
+  const [ralentizadoActivo, setRalentizadoActivo] = useState(false);
   const [capaFiltro, setCapaFiltro] = useState<CapaAcustica>('todas');
   const [modoLimpieza, setModoLimpieza] = useState<ModoLimpieza>('auto');
   const [brushRadius, setBrushRadius] = useState(4.0);
@@ -528,9 +637,20 @@ export const Boveda360: React.FC<Boveda360Props> = ({
   const [tooltipNodo, setTooltipNodo] = useState<TooltipNodo | null>(null);
   const [fov, setFov] = useState(FOV_DEFAULT);
   const [zoomDist, setZoomDist] = useState(ZOOM_DEFAULT);
+  const [autoOrbitActivo, setAutoOrbitActivo] = useState(false);
+  const [autoOrbitVelocidad, setAutoOrbitVelocidad] = useState(0.35);
+  const [modoGiro, setModoGiro] = useState<'orbital' | 'predictivo' | 'inmersivo'>('orbital');
+  const [estelaLifetime, setEstelaLifetime] = useState(0.8);
 
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
+  const puntos3DRef = useRef<THREE.Vector3[]>([]);
+  const userInteractingRef = useRef(false);
+  const targetRotationYRef = useRef(0);
+  const currentRotationYRef = useRef(0);
+  const immersiveAngleRef = useRef(0);
+  const estelaLifetimeRef = useRef(0.8);
+  const playbackRateRef = useRef(1.0);
 
   const spectralBaseBufferRef = useRef<AudioBuffer | null>(null);
   const spectralBasePctRef = useRef<number>(-1);
@@ -540,13 +660,19 @@ export const Boveda360: React.FC<Boveda360Props> = ({
   const sliderUndoTimerRef = useRef<number | null>(null);
 
   const spectralCache = useMemo(
-    () => (audioBuffer ? construirCacheEspectral(audioBuffer) : null),
-    [audioBuffer],
+    () => (!esUltrasonico && audioBuffer ? construirCacheEspectral(audioBuffer) : null),
+    [esUltrasonico, audioBuffer],
   );
 
   const ventanasBaseLimpieza = useMemo(
-    () => aplicarLimpiezaInstantanea(pasaje.ventanas, spectralCache, aislamientoPct),
-    [pasaje.ventanas, spectralCache, aislamientoPct],
+    () =>
+      aplicarLimpiezaInstantanea(
+        ventanasPasaje,
+        spectralCache,
+        aislamientoPct,
+        modoEspectralActivo,
+      ),
+    [ventanasPasaje, spectralCache, aislamientoPct, modoEspectralActivo],
   );
 
   const ventanasActivas = useMemo(
@@ -558,9 +684,37 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     [ventanasBaseLimpieza, activeMask],
   );
 
+  const especiesDetectadas = useMemo(
+    () => detectarEspeciesEnPasaje(ventanasActivas, pasaje.duracionSeg, fichasOverrides),
+    [ventanasActivas, pasaje.duracionSeg, fichasOverrides],
+  );
+
+  const especieAisladaResumen = useMemo(
+    () => especiesDetectadas.find((e) => e.nombreComun === especieAislada) ?? null,
+    [especiesDetectadas, especieAislada],
+  );
+
+  const isolatedIndicesSet = useMemo(
+    () => (especieAisladaResumen ? new Set(especieAisladaResumen.ventanaIndices) : null),
+    [especieAisladaResumen],
+  );
+
+  const isolatedExtraction = useMemo(
+    () =>
+      especieAisladaResumen && audioBuffer
+        ? extraerAudioEspecieBuffer(audioBuffer, especieAisladaResumen.segmentos, 0.015)
+        : null,
+    [especieAisladaResumen, audioBuffer],
+  );
+
   const nodosActivosCount = useMemo(
-    () => ventanasActivas.reduce((acc, v) => acc + (v.activa === false ? 0 : 1), 0),
-    [ventanasActivas],
+    () =>
+      ventanasActivas.reduce(
+        (acc, v, idx) =>
+          acc + (v.activa === false || (isolatedIndicesSet && !isolatedIndicesSet.has(idx)) ? 0 : 1),
+        0,
+      ),
+    [ventanasActivas, isolatedIndicesSet],
   );
 
   const hayCambiosLimpieza = useMemo(
@@ -568,7 +722,10 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     [aislamientoPct, activeMask],
   );
 
-  const cutoffHz = useMemo(() => calcularFrecuenciaCorteHz(aislamientoPct), [aislamientoPct]);
+  const cutoffHz = useMemo(
+    () => calcularFrecuenciaCorteHz(aislamientoPct, modoEspectralActivo),
+    [aislamientoPct, modoEspectralActivo],
+  );
 
   const estadoRef = useRef({
     pasaje,
@@ -580,11 +737,19 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     needsSpatialRecalc: false,
     needsMaskVisualSync: false,
     reproduciendo: false,
+    reproduciendoAislada: false,
+    isolatedTimelineMap: [] as SegmentoTimelineMap[],
+    isolatedIndicesSet: null as Set<number> | null,
+    mostrarNombres3D: true,
     tiempoActual: 0,
     capaFiltro: 'todas' as CapaAcustica,
     ventanaActivaIdx: 0,
     hoveredNodeIdx: null as number | null,
     fov: FOV_DEFAULT,
+    autoOrbitActivo: false,
+    autoOrbitVelocidad: 0.35,
+    modoGiro: 'orbital' as 'orbital' | 'predictivo' | 'inmersivo',
+    estelaLifetime: 0.8,
   });
 
   const callbacksEdicionRef = useRef<{
@@ -605,6 +770,23 @@ export const Boveda360: React.FC<Boveda360Props> = ({
   }, [ventanasActivas, activeMask, aislamientoPct]);
 
   useEffect(() => {
+    estadoRef.current.mostrarNombres3D = mostrarNombres3D;
+    if (!mostrarNombres3D) {
+      setEtiquetasVisibles([]);
+    }
+  }, [mostrarNombres3D]);
+
+  useEffect(() => {
+    estadoRef.current.isolatedIndicesSet = isolatedIndicesSet;
+    estadoRef.current.isolatedTimelineMap = isolatedExtraction?.timelineMap ?? [];
+    estadoRef.current.needsMaskVisualSync = true;
+  }, [isolatedIndicesSet, isolatedExtraction]);
+
+  useEffect(() => {
+    estadoRef.current.reproduciendoAislada = reproduciendoAislada;
+  }, [reproduciendoAislada]);
+
+  useEffect(() => {
     estadoRef.current.modoLimpieza = modoLimpieza;
     estadoRef.current.hoveredNodeIdx = null;
     estadoRef.current.needsMaskVisualSync = true;
@@ -619,6 +801,34 @@ export const Boveda360: React.FC<Boveda360Props> = ({
   useEffect(() => {
     estadoRef.current.brushRadius = brushRadius;
   }, [brushRadius]);
+
+  useEffect(() => {
+    estadoRef.current.autoOrbitActivo = autoOrbitActivo;
+    estadoRef.current.autoOrbitVelocidad = autoOrbitVelocidad;
+    estadoRef.current.modoGiro = modoGiro;
+  }, [autoOrbitActivo, autoOrbitVelocidad, modoGiro]);
+
+  useEffect(() => {
+    estelaLifetimeRef.current = estelaLifetime;
+    estadoRef.current.estelaLifetime = estelaLifetime;
+  }, [estelaLifetime]);
+
+  useEffect(() => {
+    const controls = controlsRef.current;
+    if (!controls) return;
+    const onStart = () => {
+      userInteractingRef.current = true;
+    };
+    const onEnd = () => {
+      userInteractingRef.current = false;
+    };
+    controls.addEventListener('start', onStart);
+    controls.addEventListener('end', onEnd);
+    return () => {
+      controls.removeEventListener('start', onStart);
+      controls.removeEventListener('end', onEnd);
+    };
+  }, []);
 
   const detenerFuenteWebAudio = () => {
     const src = bufferSourceRef.current;
@@ -652,12 +862,15 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     sliderUndoSnapshotRef.current = null;
 
     const initialMask = pasaje.ventanas.map((v) => v.activa !== false);
+    playbackRateRef.current = 1.0;
+    setRalentizadoActivo(false);
     webAudioClockRef.current = {
       active: false,
       startCtxTime: 0,
       offsetSec: 0,
       pausedAt: 0,
       duracion: audioBuffer?.duration ?? pasaje.duracionSeg,
+      playbackRate: 1.0,
     };
     htmlClockRef.current = {
       playing: false,
@@ -671,7 +884,15 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     estadoRef.current.aislamientoPct = 0;
     estadoRef.current.tiempoActual = 0;
     estadoRef.current.reproduciendo = false;
+    estadoRef.current.reproduciendoAislada = false;
+    estadoRef.current.isolatedIndicesSet = null;
+    estadoRef.current.isolatedTimelineMap = [];
     estadoRef.current.hoveredNodeIdx = null;
+    setVentanasPasaje(pasaje.ventanas);
+    setFichasOverrides(pasaje.fichasEspecies ?? {});
+    setEspecieAislada(null);
+    setEspecieSeleccionadaNombre(pasaje.especiePrincipal?.nombreComun ?? null);
+    setReproduciendoAislada(false);
     setActiveMask(initialMask);
     setUndoHistory([]);
     setLassoPoints([]);
@@ -806,9 +1027,11 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     const ventanas = pasaje.ventanas;
     const count = ventanas.length;
     const puntos3D = proyectarPuntosEsfera360(ventanas);
+    puntos3DRef.current = puntos3D;
 
     const nodeBaseRadii = new Float32Array(count);
     const nodeBaseColors: THREE.Color[] = [];
+    const nodeSparkleColors: THREE.Color[] = [];
     const nodeDimColors: THREE.Color[] = [];
     const nodePlayedColors: THREE.Color[] = [];
 
@@ -823,9 +1046,10 @@ export const Boveda360: React.FC<Boveda360Props> = ({
       // Tamaño proporcional a la amplitud / energía instantánea (Point Scale = Amplitude)
       nodeBaseRadii[i] = 0.09 + amp * 0.34;
 
-      // Color continuo según la frecuencia dominante (salvia -> dorado -> marfil)
-      const col = colorGradienteFrecuencia(v.centroideHz);
+      // Color continuo según la frecuencia dominante (audible o ultrasónico 20-96 kHz)
+      const col = colorGradienteFrecuencia(v.centroideHz, new THREE.Color(), esUltrasonico);
       nodeBaseColors.push(col);
+      nodeSparkleColors.push(colorDestelloFrecuencia(v.centroideHz, new THREE.Color(), esUltrasonico));
       nodeDimColors.push(col.clone().multiplyScalar(0.24));
       nodePlayedColors.push(col.clone().multiplyScalar(0.36));
     }
@@ -835,9 +1059,10 @@ export const Boveda360: React.FC<Boveda360Props> = ({
       ? new THREE.SphereGeometry(1, 7, 5)
       : new THREE.SphereGeometry(1, 10, 8);
     const nodeMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
       toneMapped: false,
       transparent: true,
-      opacity: 0.94,
+      opacity: 0.92,
     });
     const nodesInstanced = new THREE.InstancedMesh(nodeGeo, nodeMat, Math.max(1, count));
     for (let i = 0; i < count; i++) {
@@ -852,40 +1077,225 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     nodesInstanced.computeBoundingSphere();
     esculturaGroup.add(nodesInstanced);
 
-    // Estela vectorial recta/tensa SOLO para los últimos ~22 micro-puntos activos
-    const maxTrailVerts = TRAIL_MAX_POINTS + 1;
-    const trailLinePos = new Float32Array(maxTrailVerts * 3);
-    const trailLineCol = new Float32Array(maxTrailVerts * 3);
-    const trailLineGeo = new THREE.BufferGeometry();
-    const trailLinePosAttr = new THREE.BufferAttribute(trailLinePos, 3);
-    const trailLineColAttr = new THREE.BufferAttribute(trailLineCol, 3);
-    trailLineGeo.setAttribute('position', trailLinePosAttr);
-    trailLineGeo.setAttribute('color', trailLineColAttr);
-    trailLineGeo.setDrawRange(0, 0);
+    // Reconstrucción directa y dinámica de la malla de líneas según frecuencia y tiempo (ANIDA 360°)
+    let lineMesh: THREE.LineSegments | null = null;
+    let actualizarDrawRangeLineas: ((tNow: number) => void) | null = null;
 
-    const trailLineMat = new THREE.LineBasicMaterial({
+    const lineMat = new THREE.LineBasicMaterial({
+      color: 0xffffff,
       vertexColors: true,
       transparent: true,
-      opacity: 0.96,
-      blending: THREE.AdditiveBlending,
+      opacity: 0.45,
+      depthTest: false,
       depthWrite: false,
+      toneMapped: false,
     });
-    const trailLineMesh = new THREE.Line(trailLineGeo, trailLineMat);
-    trailLineMesh.frustumCulled = false;
-    esculturaGroup.add(trailLineMesh);
+
+    const esNodoVisible = (
+      idx: number,
+      v: VentanaAcustica,
+      filtro: CapaAcustica,
+      isoSet: Set<number> | null,
+    ): boolean => {
+      if (v.activa === false) return false;
+      if (filtro !== 'todas' && v.capa !== filtro) return false;
+      if (isoSet && !isoSet.has(idx)) return false;
+      return true;
+    };
+
+    const reconstruirMallaLineas = (
+      filtro: CapaAcustica,
+      ventanasActuales: VentanaAcustica[],
+      isoSet: Set<number> | null = estadoRef.current.isolatedIndicesSet,
+    ) => {
+      // 1. Construcción directa desde los puntos activos dibujados en pantalla con su color de frecuencia y tiempo
+      const puntosActivos: Array<{
+        pt: THREE.Vector3;
+        col: THREE.Color;
+        tCentro: number;
+      }> = [];
+
+      for (let i = 0; i < count; i++) {
+        const v = ventanasActuales[i];
+        if (!esNodoVisible(i, v, filtro, isoSet)) continue;
+        puntosActivos.push({
+          pt: puntos3D[i],
+          col: nodeSparkleColors[i],
+          tCentro: v.tCentro,
+        });
+      }
+
+      // Limpiar malla previa si existe
+      if (lineMesh) {
+        esculturaGroup.remove(lineMesh);
+        lineMesh.geometry.dispose();
+        lineMesh = null;
+      }
+      actualizarDrawRangeLineas = null;
+
+      const nAct = puntosActivos.length;
+      if (nAct < 2) return;
+
+      // 2. Conectar secuencialmente cada punto i con i+1 y con su vecino cercano i+2 con colores por frecuencia
+      const linePositions: number[] = [];
+      const lineColors: number[] = [];
+      const pointStartVertex: number[] = new Array(nAct);
+      const pointEndVertex: number[] = new Array(nAct);
+      let currentVertex = 0;
+
+      for (let i = 0; i < nAct; i++) {
+        pointStartVertex[i] = currentVertex;
+        const pA = puntosActivos[i].pt;
+        const cA = puntosActivos[i].col;
+
+        // Conexión i con i+1
+        if (i + 1 < nAct) {
+          const pB = puntosActivos[i + 1].pt;
+          const cB = puntosActivos[i + 1].col;
+          linePositions.push(pA.x, pA.y, pA.z, pB.x, pB.y, pB.z);
+          lineColors.push(
+            Math.max(0.18, cA.r), Math.max(0.18, cA.g), Math.max(0.18, cA.b),
+            Math.max(0.18, cB.r), Math.max(0.18, cB.g), Math.max(0.18, cB.b),
+          );
+          currentVertex += 2;
+        }
+
+        // Conexión i con i+2 (vecino cercano)
+        if (i + 2 < nAct) {
+          const pC = puntosActivos[i + 2].pt;
+          const cC = puntosActivos[i + 2].col;
+          linePositions.push(pA.x, pA.y, pA.z, pC.x, pC.y, pC.z);
+          lineColors.push(
+            Math.max(0.18, cA.r), Math.max(0.18, cA.g), Math.max(0.18, cA.b),
+            Math.max(0.18, cC.r), Math.max(0.18, cC.g), Math.max(0.18, cC.b),
+          );
+          currentVertex += 2;
+        }
+
+        pointEndVertex[i] = currentVertex;
+      }
+
+      if (linePositions.length === 0) return;
+
+      const lineGeo = new THREE.BufferGeometry();
+      lineGeo.setAttribute(
+        'position',
+        new THREE.Float32BufferAttribute(new Float32Array(linePositions), 3),
+      );
+      lineGeo.setAttribute(
+        'color',
+        new THREE.Float32BufferAttribute(new Float32Array(lineColors), 3),
+      );
+      lineGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 1000);
+
+      // 3. Crear lineMesh sin recorte de cámara y añadir directamente a esculturaGroup (sceneGroup)
+      lineMesh = new THREE.LineSegments(lineGeo, lineMat);
+      lineMesh.frustumCulled = false;
+      lineMesh.renderOrder = 9;
+      esculturaGroup.add(lineMesh);
+
+      // 4. Controlador de rango de dibujado dinámico sincronizado con el tiempo (ventana de estela / lifetime)
+      actualizarDrawRangeLineas = (tNow: number) => {
+        if (!lineMesh || nAct < 2 || currentVertex === 0) return;
+
+        const lifetime = estelaLifetimeRef.current;
+        const tMin = Math.max(0, tNow - lifetime);
+        const tMax = tNow + 0.08;
+
+        const effectiveMin = tNow <= 0.05 ? 0 : tMin;
+        const effectiveMax = tNow <= 0.05 ? lifetime : tMax;
+
+        // Búsqueda binaria para encontrar el rango [iStart, iEnd] dentro de la ventana de lifetime
+        let low = 0;
+        let high = nAct - 1;
+        let iStart = nAct;
+        while (low <= high) {
+          const mid = (low + high) >> 1;
+          if (puntosActivos[mid].tCentro >= effectiveMin) {
+            iStart = mid;
+            high = mid - 1;
+          } else {
+            low = mid + 1;
+          }
+        }
+
+        low = 0;
+        high = nAct - 1;
+        let iEnd = -1;
+        while (low <= high) {
+          const mid = (low + high) >> 1;
+          if (puntosActivos[mid].tCentro <= effectiveMax) {
+            iEnd = mid;
+            low = mid + 1;
+          } else {
+            high = mid - 1;
+          }
+        }
+
+        if (iEnd >= iStart && iStart < nAct && iEnd >= 0) {
+          const startVert = pointStartVertex[iStart];
+          const endVert = pointEndVertex[iEnd];
+          const countVerts = Math.max(0, endVert - startVert);
+          if (countVerts > 0) {
+            lineGeo.setDrawRange(startVert, countVerts);
+            lineMesh.visible = true;
+            return;
+          }
+        }
+
+        lineGeo.setDrawRange(0, 0);
+        lineMesh.visible = false;
+      };
+
+      actualizarDrawRangeLineas(estadoRef.current.tiempoActual);
+    };
+
+    const refrescarFilamentoCompleto = reconstruirMallaLineas;
+    reconstruirMallaLineas(estadoRef.current.capaFiltro, ventanas);
+
+    // Estela activa luminosa con THREE.LineSegments nativo de 1px real (NormalBlending, opacidad 0.9, depthTest: false)
+    const MAX_ACTIVE_LINE_VERTICES = 2400;
+    const activeLinePos = new Float32Array(MAX_ACTIVE_LINE_VERTICES * 3);
+    const activeLineCol = new Float32Array(MAX_ACTIVE_LINE_VERTICES * 3);
+
+    const trailLineGeo = new THREE.BufferGeometry();
+    const trailPosAttr = new THREE.Float32BufferAttribute(activeLinePos, 3);
+    const trailColAttr = new THREE.Float32BufferAttribute(activeLineCol, 3);
+    trailPosAttr.setUsage(THREE.DynamicDrawUsage);
+    trailColAttr.setUsage(THREE.DynamicDrawUsage);
+    trailLineGeo.setAttribute('position', trailPosAttr);
+    trailLineGeo.setAttribute('color', trailColAttr);
+    trailLineGeo.setDrawRange(0, 0);
+    trailLineGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 1000);
+
+    const trailLineMat = new THREE.LineBasicMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.9,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const trailLineMesh = new THREE.LineSegments(trailLineGeo, trailLineMat);
+    const activeLinesMesh = trailLineMesh;
+    activeLinesMesh.frustumCulled = false;
+    activeLinesMesh.renderOrder = 10;
+    esculturaGroup.add(activeLinesMesh);
 
     // Resplandor aditivo para los últimos ~22 micro-puntos activos
     const trailGlowPos = new Float32Array(TRAIL_MAX_POINTS * 3);
     const trailGlowCol = new Float32Array(TRAIL_MAX_POINTS * 3);
     const trailGlowGeo = new THREE.BufferGeometry();
-    const trailGlowPosAttr = new THREE.BufferAttribute(trailGlowPos, 3);
-    const trailGlowColAttr = new THREE.BufferAttribute(trailGlowCol, 3);
+    const trailGlowPosAttr = new THREE.Float32BufferAttribute(trailGlowPos, 3);
+    const trailGlowColAttr = new THREE.Float32BufferAttribute(trailGlowCol, 3);
     trailGlowGeo.setAttribute('position', trailGlowPosAttr);
     trailGlowGeo.setAttribute('color', trailGlowColAttr);
     trailGlowGeo.setDrawRange(0, 0);
 
     const trailGlowMat = new THREE.PointsMaterial({
-      size: 2.1,
+      color: 0xffffff,
+      size: 2.75,
       map: particulaTex,
       vertexColors: true,
       transparent: true,
@@ -893,6 +1303,7 @@ export const Boveda360: React.FC<Boveda360Props> = ({
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       sizeAttenuation: true,
+      toneMapped: false,
     });
     const trailGlowPoints = new THREE.Points(trailGlowGeo, trailGlowMat);
     trailGlowPoints.frustumCulled = false;
@@ -901,24 +1312,26 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     // Cabezal guía puntual en el instante exacto tNow
     const nodoGuia = new THREE.Group();
     const coreGeo = new THREE.SphereGeometry(0.32, 16, 14);
-    const coreMat = new THREE.MeshBasicMaterial({ color: 0xf7f4eb, toneMapped: false });
+    const coreMat = new THREE.MeshBasicMaterial({ color: 0xfeca57, toneMapped: false });
     const coreMesh = new THREE.Mesh(coreGeo, coreMat);
 
-    const haloGeo = new THREE.SphereGeometry(0.78, 16, 14);
+    const haloGeo = new THREE.SphereGeometry(0.76, 16, 14);
     const haloMat = new THREE.MeshBasicMaterial({
-      color: 0xc8a642,
+      color: 0xfeca57,
       transparent: true,
-      opacity: 0.45,
+      opacity: 0.38,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
+      toneMapped: false,
     });
     const haloMesh = new THREE.Mesh(haloGeo, haloMat);
 
     const ringGeo = new THREE.TorusGeometry(0.95, 0.028, 8, 36);
     const ringMat = new THREE.MeshBasicMaterial({
-      color: 0xc8a642,
+      color: 0xfeca57,
       transparent: true,
       opacity: 0.82,
+      toneMapped: false,
     });
     const ringMesh = new THREE.Mesh(ringGeo, ringMat);
 
@@ -974,6 +1387,7 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     let lastZoomSynced = ZOOM_DEFAULT;
     let lastAppliedFilter: CapaAcustica = 'todas';
     let lastAppliedModo: ModoLimpieza = estadoRef.current.modoLimpieza;
+    let lastAppliedIsolated: Set<number> | null = estadoRef.current.isolatedIndicesSet;
     let prevActiveIdx = -1;
     let prevTrailStart = -1;
     let prevTrailEnd = -1;
@@ -1119,6 +1533,7 @@ export const Boveda360: React.FC<Boveda360Props> = ({
 
       if (changedAny) {
         nodesInstanced.instanceMatrix.needsUpdate = true;
+        refrescarFilamentoCompleto(filtro, currVentanas);
         prevTrailStart = -1;
         prevTrailEnd = -1;
       }
@@ -1308,6 +1723,7 @@ export const Boveda360: React.FC<Boveda360Props> = ({
 
     const sincronizarGeometriaDesdeVentanas = (ventanasActuales: VentanaAcustica[]) => {
       proyectarPuntosEsfera360(ventanasActuales, puntos3D);
+      puntos3DRef.current = puntos3D;
       for (let i = 0; i < count; i++) {
         const v = ventanasActuales[i];
         const amp = THREE.MathUtils.clamp(
@@ -1317,7 +1733,8 @@ export const Boveda360: React.FC<Boveda360Props> = ({
           1.0,
         );
         nodeBaseRadii[i] = 0.1 + amp * 0.36;
-        colorGradienteFrecuencia(v.centroideHz, nodeBaseColors[i]);
+        colorGradienteFrecuencia(v.centroideHz, nodeBaseColors[i], esUltrasonico);
+        colorDestelloFrecuencia(v.centroideHz, nodeSparkleColors[i], esUltrasonico);
         nodeDimColors[i].copy(nodeBaseColors[i]).multiplyScalar(0.24);
         nodePlayedColors[i].copy(nodeBaseColors[i]).multiplyScalar(0.36);
       }
@@ -1329,6 +1746,7 @@ export const Boveda360: React.FC<Boveda360Props> = ({
       activeIdx: number,
       ventanasActuales: VentanaAcustica[],
       modo: ModoLimpieza,
+      isoSet: Set<number> | null = estadoRef.current.isolatedIndicesSet,
     ) => {
       if (idx < 0 || idx >= count) return;
       const v = ventanasActuales[idx];
@@ -1347,9 +1765,9 @@ export const Boveda360: React.FC<Boveda360Props> = ({
         return;
       }
 
-      const vis = filtro === 'todas' || v.capa === filtro;
+      const vis = esNodoVisible(idx, v, filtro, isoSet);
       _dummyObj.position.copy(puntos3D[idx]);
-      _dummyObj.scale.setScalar(vis ? nodeBaseRadii[idx] : nodeBaseRadii[idx] * 0.25);
+      _dummyObj.scale.setScalar(vis ? nodeBaseRadii[idx] : nodeBaseRadii[idx] * 0.24);
       _dummyObj.updateMatrix();
       nodesInstanced.setMatrixAt(idx, _dummyObj.matrix);
       if (!vis) {
@@ -1364,9 +1782,10 @@ export const Boveda360: React.FC<Boveda360Props> = ({
       activeIdx: number,
       ventanasActuales: VentanaAcustica[],
       modo: ModoLimpieza,
+      isoSet: Set<number> | null = estadoRef.current.isolatedIndicesSet,
     ) => {
       for (let i = 0; i < count; i++) {
-        restaurarNodoBase(i, filtro, activeIdx, ventanasActuales, modo);
+        restaurarNodoBase(i, filtro, activeIdx, ventanasActuales, modo, isoSet);
       }
       nodesInstanced.instanceMatrix.needsUpdate = true;
       if (nodesInstanced.instanceColor) nodesInstanced.instanceColor.needsUpdate = true;
@@ -1400,14 +1819,19 @@ export const Boveda360: React.FC<Boveda360Props> = ({
 
       if (audioBuffer) {
         const wa = webAudioClockRef.current;
-        duracionReal = Math.max(0.1, audioBuffer.duration);
+        duracionReal = Math.max(0.1, wa.duracion || audioBuffer.duration);
         if (wa.active && audioCtxRef.current) {
           const ctx = audioCtxRef.current;
           const latency = (ctx.baseLatency || 0) + (ctx.outputLatency || 0);
-          const elapsed = Math.max(0, ctx.currentTime - wa.startCtxTime - latency);
-          t = THREE.MathUtils.clamp(wa.offsetSec + elapsed, 0, duracionReal);
+          const elapsed = Math.max(0, ctx.currentTime - wa.startCtxTime - latency) * wa.playbackRate;
+          const rawT = THREE.MathUtils.clamp(wa.offsetSec + elapsed, 0, duracionReal);
+          if (estadoRef.current.reproduciendoAislada && estadoRef.current.isolatedTimelineMap.length > 0) {
+            t = mapearTiempoEspecieAOriginal(rawT, estadoRef.current.isolatedTimelineMap);
+          } else {
+            t = rawT;
+          }
         } else {
-          t = THREE.MathUtils.clamp(wa.pausedAt, 0, duracionReal);
+          t = THREE.MathUtils.clamp(wa.pausedAt, 0, Math.max(0.1, pasaje.duracionSeg));
         }
         estadoRef.current.tiempoActual = t;
       } else if (audioEl && audioUrl) {
@@ -1431,7 +1855,7 @@ export const Boveda360: React.FC<Boveda360Props> = ({
         }
         estadoRef.current.tiempoActual = t;
       } else if (!audioUrl && estadoRef.current.reproduciendo) {
-        t = estadoRef.current.tiempoActual + delta;
+        t = estadoRef.current.tiempoActual + delta * playbackRateRef.current;
         if (t >= duracionReal) {
           t = 0;
           setReproduciendo(false);
@@ -1441,7 +1865,11 @@ export const Boveda360: React.FC<Boveda360Props> = ({
 
       const filtroActual = estadoRef.current.capaFiltro;
       const modoActual = estadoRef.current.modoLimpieza;
-      const filtroCambio = filtroActual !== lastAppliedFilter || modoActual !== lastAppliedModo;
+      const isoActual = estadoRef.current.isolatedIndicesSet;
+      const filtroCambio =
+        filtroActual !== lastAppliedFilter ||
+        modoActual !== lastAppliedModo ||
+        isoActual !== lastAppliedIsolated;
       const ventanasActuales = estadoRef.current.ventanasActivas;
 
       if (modoActual !== 'pincel' && brushCursorGroup.visible) {
@@ -1454,20 +1882,27 @@ export const Boveda360: React.FC<Boveda360Props> = ({
       if (count > 0) {
         const activeIdx = buscarIndiceMasCercano(ventanasActuales, t);
         estadoRef.current.ventanaActivaIdx = activeIdx;
+        if (actualizarDrawRangeLineas) {
+          actualizarDrawRangeLineas(t);
+        }
 
         // 1. Recalcular proyección esférica solo si cambió el filtro espectral Auto o se restauró todo
         if (estadoRef.current.needsSpatialRecalc) {
           estadoRef.current.needsSpatialRecalc = false;
           estadoRef.current.needsMaskVisualSync = false;
+          lastAppliedIsolated = isoActual;
           sincronizarGeometriaDesdeVentanas(ventanasActuales);
-          refrescarNubeCompleta(filtroActual, activeIdx, ventanasActuales, modoActual);
+          refrescarNubeCompleta(filtroActual, activeIdx, ventanasActuales, modoActual, isoActual);
+          refrescarFilamentoCompleto(filtroActual, ventanasActuales, isoActual);
           nodesInstanced.computeBoundingSphere();
           prevTrailStart = -1;
           prevTrailEnd = -1;
         } else if (estadoRef.current.needsMaskVisualSync) {
-          // 2. Edición espacial (Clic / Pincel / Lazo): actualiza visibilidad/colores sin mover coordenadas 3D
+          // 2. Edición espacial (Clic / Pincel / Lazo / Aislamiento): actualiza visibilidad/colores sin mover coordenadas 3D
           estadoRef.current.needsMaskVisualSync = false;
-          refrescarNubeCompleta(filtroActual, activeIdx, ventanasActuales, modoActual);
+          lastAppliedIsolated = isoActual;
+          refrescarNubeCompleta(filtroActual, activeIdx, ventanasActuales, modoActual, isoActual);
+          refrescarFilamentoCompleto(filtroActual, ventanasActuales, isoActual);
           prevTrailStart = -1;
           prevTrailEnd = -1;
         }
@@ -1491,27 +1926,44 @@ export const Boveda360: React.FC<Boveda360Props> = ({
         }
 
         const curr = ventanasActuales[activeIdx];
-        const currActivo =
-          curr.activa !== false && (filtroActual === 'todas' || curr.capa === filtroActual);
+        const currActivo = esNodoVisible(activeIdx, curr, filtroActual, isoActual);
         nodoGuia.visible = currActivo;
         nodoGuia.position.copy(_vecTarget);
 
         const ampCurr = curr.amplitud ?? curr.actividadVocal;
-        haloMesh.scale.setScalar(0.85 + ampCurr * 0.85);
+        colorDestelloFrecuencia(curr.centroideHz, _tmpSparkleColor, esUltrasonico);
+        coreMat.color.copy(_tmpSparkleColor);
+        haloMat.color.copy(_tmpSparkleColor);
+        ringMat.color.copy(_tmpSparkleColor);
+        haloMesh.scale.setScalar(0.95 + ampCurr * 0.95);
         ringMesh.rotation.x += delta * 1.1;
         ringMesh.rotation.y += delta * 0.8;
 
-        // Si cambió el filtro de capa/modo o hubo un salto/seek largo, actualizar toda la nube base una vez
+        // Si cambió el filtro de capa/modo/aislamiento o hubo un salto/seek largo, actualizar toda la nube base una vez
         if (filtroCambio || (prevActiveIdx !== -1 && Math.abs(activeIdx - prevActiveIdx) > 25)) {
           lastAppliedFilter = filtroActual;
           lastAppliedModo = modoActual;
-          refrescarNubeCompleta(filtroActual, activeIdx, ventanasActuales, modoActual);
+          lastAppliedIsolated = isoActual;
+          refrescarNubeCompleta(filtroActual, activeIdx, ventanasActuales, modoActual, isoActual);
+          refrescarFilamentoCompleto(filtroActual, ventanasActuales, isoActual);
           prevTrailStart = -1;
           prevTrailEnd = -1;
         }
 
-        const trailStart = Math.max(0, activeIdx - (TRAIL_MAX_POINTS - 1));
-        const trailEnd = activeIdx;
+        const lifetime = estelaLifetimeRef.current;
+        let trailStart = activeIdx;
+        while (trailStart > 0 && ventanasActuales[trailStart - 1].tCentro >= t - lifetime) {
+          trailStart--;
+        }
+        let trailEnd = activeIdx;
+        if (t <= 0.05) {
+          while (trailEnd < count - 1 && ventanasActuales[trailEnd + 1].tCentro <= lifetime) {
+            trailEnd++;
+          }
+        }
+        if (trailEnd - trailStart < 4 && count > 1) {
+          trailEnd = Math.min(count - 1, trailStart + Math.min(8, count - 1));
+        }
         const hoverIdx = estadoRef.current.hoveredNodeIdx;
 
         let touchedMatrices = false;
@@ -1520,79 +1972,155 @@ export const Boveda360: React.FC<Boveda360Props> = ({
         if (prevTrailStart !== -1 && prevTrailEnd !== -1) {
           for (let i = prevTrailStart; i <= prevTrailEnd; i++) {
             if ((i < trailStart || i > trailEnd) && i !== hoverIdx) {
-              restaurarNodoBase(i, filtroActual, activeIdx, ventanasActuales, modoActual);
+              restaurarNodoBase(i, filtroActual, activeIdx, ventanasActuales, modoActual, isoActual);
               touchedMatrices = true;
               touchedColors = true;
             }
           }
         }
         if (prevHoverIdx !== -1 && prevHoverIdx !== hoverIdx && (prevHoverIdx < trailStart || prevHoverIdx > trailEnd)) {
-          restaurarNodoBase(prevHoverIdx, filtroActual, activeIdx, ventanasActuales, modoActual);
+          restaurarNodoBase(prevHoverIdx, filtroActual, activeIdx, ventanasActuales, modoActual, isoActual);
           touchedMatrices = true;
           touchedColors = true;
         }
 
-        // Encender con brillo intenso, expansión y líneas vectoriales rectas/tensas solo los micro-puntos activos
-        let trailVertCount = 0;
+        // Encender con decaimiento temporal (lifetime): al pasar el nodo brilla en blanco puro con escala expansiva y va perdiendo brillo y tamaño durante lifetime revelando su color espectral real
+        const activeTrailIndices: number[] = [];
         let glowCount = 0;
-        const trailSpan = Math.max(1, trailEnd - trailStart);
 
         for (let i = trailStart; i <= trailEnd; i++) {
           const v = ventanasActuales[i];
-          const vis = v.activa !== false && (filtroActual === 'todas' || v.capa === filtroActual);
-          const uTrail = trailSpan > 0 ? (i - trailStart) / trailSpan : 1;
+          const vis = esNodoVisible(i, v, filtroActual, isoActual);
 
           if (vis) {
-            const boostEscala = 1.25 + uTrail * 1.55;
+            activeTrailIndices.push(i);
+            const ampNode = v.amplitud ?? v.actividadVocal;
+            // Decaimiento temporal basado en la diferencia temporal exacta al instante actual t
+            const tDiff = Math.abs(t - v.tCentro);
+            const uTrail = Math.max(0, 1.0 - tDiff / Math.max(0.08, lifetime));
+            const recency = Math.pow(uTrail, 1.8);
+            const boostEscala = 1.0 + recency * 1.85 + ampNode * 0.4;
             _dummyObj.position.copy(puntos3D[i]);
             _dummyObj.scale.setScalar(nodeBaseRadii[i] * boostEscala);
             _dummyObj.updateMatrix();
             nodesInstanced.setMatrixAt(i, _dummyObj.matrix);
 
-            _tmpColor.copy(nodeBaseColors[i]).lerp(COLOR_NODO_ACTIVO, 0.15 + uTrail * 0.72);
+            // Transición desde blanco puro (al emitir) hacia el color espectral real de frecuencia según decae la estela
+            _tmpColor.set(0xffffff).lerp(nodeSparkleColors[i], Math.min(1, 1.2 - recency));
             nodesInstanced.setColorAt(i, _tmpColor);
             touchedMatrices = true;
             touchedColors = true;
 
-            const pt = puntos3D[i];
-            trailLinePos[trailVertCount * 3] = pt.x;
-            trailLinePos[trailVertCount * 3 + 1] = pt.y;
-            trailLinePos[trailVertCount * 3 + 2] = pt.z;
-
-            const intensidadLinea = 0.12 + Math.pow(uTrail, 1.35) * 0.88;
-            trailLineCol[trailVertCount * 3] = _tmpColor.r * intensidadLinea;
-            trailLineCol[trailVertCount * 3 + 1] = _tmpColor.g * intensidadLinea;
-            trailLineCol[trailVertCount * 3 + 2] = _tmpColor.b * intensidadLinea;
-            trailVertCount++;
-
-            trailGlowPos[glowCount * 3] = pt.x;
-            trailGlowPos[glowCount * 3 + 1] = pt.y;
-            trailGlowPos[glowCount * 3 + 2] = pt.z;
-            trailGlowCol[glowCount * 3] = _tmpColor.r * (0.25 + uTrail * 0.75);
-            trailGlowCol[glowCount * 3 + 1] = _tmpColor.g * (0.25 + uTrail * 0.75);
-            trailGlowCol[glowCount * 3 + 2] = _tmpColor.b * (0.25 + uTrail * 0.75);
-            glowCount++;
+            const glowBoost = THREE.MathUtils.clamp(0.3 + recency * 0.65, 0.3, 0.95);
+            if (glowCount < TRAIL_MAX_POINTS) {
+              const pt = puntos3D[i];
+              trailGlowPos[glowCount * 3] = pt.x;
+              trailGlowPos[glowCount * 3 + 1] = pt.y;
+              trailGlowPos[glowCount * 3 + 2] = pt.z;
+              trailGlowCol[glowCount * 3] = Math.max(0.15, nodeSparkleColors[i].r * glowBoost);
+              trailGlowCol[glowCount * 3 + 1] = Math.max(0.15, nodeSparkleColors[i].g * glowBoost);
+              trailGlowCol[glowCount * 3 + 2] = Math.max(0.15, nodeSparkleColors[i].b * glowBoost);
+              glowCount++;
+            }
           } else {
-            restaurarNodoBase(i, filtroActual, activeIdx, ventanasActuales, modoActual);
+            restaurarNodoBase(i, filtroActual, activeIdx, ventanasActuales, modoActual, isoActual);
             touchedMatrices = true;
             touchedColors = true;
           }
         }
 
-        // Punta exacta interpolada solo cuando el nodo actual está activo (evita líneas sobre ruido/silencio)
-        if (trailVertCount > 0 && currActivo) {
-          trailLinePos[trailVertCount * 3] = _vecTarget.x;
-          trailLinePos[trailVertCount * 3 + 1] = _vecTarget.y;
-          trailLinePos[trailVertCount * 3 + 2] = _vecTarget.z;
-          trailLineCol[trailVertCount * 3] = COLOR_NODO_ACTIVO.r;
-          trailLineCol[trailVertCount * 3 + 1] = COLOR_NODO_ACTIVO.g;
-          trailLineCol[trailVertCount * 3 + 2] = COLOR_NODO_ACTIVO.b;
-          trailVertCount++;
+        // Construir pares de vértices de 1px real para activeLinesMesh (LineSegments)
+        let activeVertCount = 0;
+        const pushActiveSeg = (
+          pA: THREE.Vector3,
+          colA: THREE.Color,
+          pB: THREE.Vector3,
+          colB: THREE.Color,
+          factorA = 1.0,
+          factorB = 1.0,
+        ) => {
+          if (activeVertCount + 2 > MAX_ACTIVE_LINE_VERTICES) return;
+
+          const baseA = activeVertCount * 3;
+          activeLinePos[baseA] = pA.x;
+          activeLinePos[baseA + 1] = pA.y;
+          activeLinePos[baseA + 2] = pA.z;
+          activeLineCol[baseA] = Math.max(0.15, Math.min(1.0, colA.r * factorA));
+          activeLineCol[baseA + 1] = Math.max(0.15, Math.min(1.0, colA.g * factorA));
+          activeLineCol[baseA + 2] = Math.max(0.15, Math.min(1.0, colA.b * factorA));
+
+          const baseB = (activeVertCount + 1) * 3;
+          activeLinePos[baseB] = pB.x;
+          activeLinePos[baseB + 1] = pB.y;
+          activeLinePos[baseB + 2] = pB.z;
+          activeLineCol[baseB] = Math.max(0.15, Math.min(1.0, colB.r * factorB));
+          activeLineCol[baseB + 1] = Math.max(0.15, Math.min(1.0, colB.g * factorB));
+          activeLineCol[baseB + 2] = Math.max(0.15, Math.min(1.0, colB.b * factorB));
+
+          activeVertCount += 2;
+        };
+
+        // 1. Conexión secuencial entre los hasta 30 puntos activos
+        const nActive = activeTrailIndices.length;
+        if (nActive >= 2) {
+          for (let k = 0; k < nActive - 1; k++) {
+            const idxA = activeTrailIndices[k];
+            const idxB = activeTrailIndices[k + 1];
+            const uA = k / (nActive - 1);
+            const uB = (k + 1) / (nActive - 1);
+            const intA = 0.65 + 0.35 * uA;
+            const intB = 0.65 + 0.35 * uB;
+            pushActiveSeg(
+              puntos3D[idxA],
+              nodeSparkleColors[idxA],
+              puntos3D[idxB],
+              nodeSparkleColors[idxB],
+              intA,
+              intB,
+            );
+          }
         }
 
-        trailLineGeo.setDrawRange(0, trailVertCount >= 2 ? trailVertCount : 0);
-        trailLinePosAttr.needsUpdate = true;
-        trailLineColAttr.needsUpdate = true;
+        // Conexión con la punta exacta del cabezal guía si el nodo actual está activo
+        if (nActive > 0 && currActivo) {
+          const lastIdx = activeTrailIndices[nActive - 1];
+          pushActiveSeg(
+            puntos3D[lastIdx],
+            nodeSparkleColors[lastIdx],
+            _vecTarget,
+            _tmpSparkleColor,
+            0.85,
+            1.0,
+          );
+        }
+
+        // 2. Conexiones dinámicas cruzadas entre nodos activos recientes y sus vecinos espaciales (< 9.0u)
+        const maxActiveDistSq = 9.0 * 9.0;
+        for (let a = 0; a < nActive && activeVertCount + 6 <= MAX_ACTIVE_LINE_VERTICES; a++) {
+          const idxA = activeTrailIndices[a];
+          const pA = puntos3D[idxA];
+          const colA = nodeSparkleColors[idxA];
+          let conns = 0;
+
+          for (let b = a + 2; b < nActive && conns < 3 && activeVertCount + 2 <= MAX_ACTIVE_LINE_VERTICES; b++) {
+            const idxB = activeTrailIndices[b];
+            const pB = puntos3D[idxB];
+            const dSq = pA.distanceToSquared(pB);
+            if (dSq <= maxActiveDistSq) {
+              const colB = nodeSparkleColors[idxB];
+              pushActiveSeg(pA, colA, pB, colB, 0.8, 0.8);
+              conns++;
+            }
+          }
+        }
+
+        // Actualizar geometría y rangos de dibujado
+        trailLineGeo.setDrawRange(0, activeVertCount);
+        trailPosAttr.needsUpdate = true;
+        trailColAttr.needsUpdate = true;
+        trailLineGeo.attributes.position.needsUpdate = true;
+        trailLineGeo.attributes.color.needsUpdate = true;
+        activeLinesMesh.visible = activeVertCount > 0;
 
         trailGlowGeo.setDrawRange(0, glowCount);
         trailGlowPosAttr.needsUpdate = true;
@@ -1621,6 +2149,92 @@ export const Boveda360: React.FC<Boveda360Props> = ({
         prevTrailStart = trailStart;
         prevTrailEnd = trailEnd;
         prevHoverIdx = hoverIdx ?? -1;
+      }
+
+      // Rotación automática cinematográfica (Orbital, Predictivo, Inmersivo) con useRef en tiempo real
+      if (estadoRef.current.autoOrbitActivo && controlsRef.current) {
+        const vel = estadoRef.current.autoOrbitVelocidad;
+        const modo = estadoRef.current.modoGiro;
+
+        if (userInteractingRef.current) {
+          currentRotationYRef.current = esculturaGroup.rotation.y;
+          astrolabio.rotation.y = esculturaGroup.rotation.y * 0.5;
+        } else {
+          const lerpFactor = 0.04 * vel;
+
+          if (modo === 'orbital') {
+            currentRotationYRef.current += delta * vel * 0.4;
+            esculturaGroup.rotation.y = THREE.MathUtils.lerp(
+              esculturaGroup.rotation.y,
+              currentRotationYRef.current,
+              0.08,
+            );
+            astrolabio.rotation.y = esculturaGroup.rotation.y * 0.5;
+            esculturaGroup.rotation.x = THREE.MathUtils.lerp(esculturaGroup.rotation.x, 0, 0.08);
+          } else if (modo === 'predictivo') {
+            // Inspeccionar ventana anticipada de 0.8s en busca de enjambres energéticos
+            let sumX = 0;
+            let sumY = 0;
+            let sumZ = 0;
+            let totalAmp = 0;
+            const tLookAhead = t + 0.8;
+
+            for (let i = 0; i < count; i++) {
+              const v = ventanasActuales[i];
+              if (v.activa === false) continue;
+              if (v.tCentro >= t && v.tCentro <= tLookAhead) {
+                const pt = puntos3D[i];
+                const amp = v.amplitud ?? v.actividadVocal ?? 0.25;
+                sumX += pt.x * amp;
+                sumY += pt.y * amp;
+                sumZ += pt.z * amp;
+                totalAmp += amp;
+              }
+            }
+
+            if (totalAmp > 1e-4) {
+              const cx = sumX / totalAmp;
+              const cy = sumY / totalAmp;
+              const cz = sumZ / totalAmp;
+              const distXZ = Math.hypot(cx, cz) || 1;
+
+              targetRotationYRef.current = -Math.atan2(cx, cz);
+              targetRotationYRef.current += Math.atan2(cx, cz) * 0.15; // Ajuste lateral sutil
+            } else {
+              targetRotationYRef.current += delta * vel * 0.25;
+            }
+
+            currentRotationYRef.current = THREE.MathUtils.lerp(
+              currentRotationYRef.current,
+              targetRotationYRef.current,
+              0.05,
+            );
+            esculturaGroup.rotation.y = THREE.MathUtils.lerp(
+              esculturaGroup.rotation.y,
+              currentRotationYRef.current,
+              0.07,
+            );
+            astrolabio.rotation.y = esculturaGroup.rotation.y * 0.5;
+            esculturaGroup.rotation.x = THREE.MathUtils.lerp(esculturaGroup.rotation.x, 0, 0.08);
+          } else if (modo === 'inmersivo') {
+            currentRotationYRef.current += delta * vel * 0.3;
+            esculturaGroup.rotation.y = THREE.MathUtils.lerp(
+              esculturaGroup.rotation.y,
+              currentRotationYRef.current,
+              0.08,
+            );
+            astrolabio.rotation.y = esculturaGroup.rotation.y * 0.5;
+
+            // Inclinación vertical amplia y notoria (-20° a +25°) revelando cúpula y base
+            immersiveAngleRef.current += delta * vel * 0.4;
+            const targetTilt = Math.sin(immersiveAngleRef.current) * THREE.MathUtils.degToRad(25);
+            esculturaGroup.rotation.x = THREE.MathUtils.lerp(
+              esculturaGroup.rotation.x,
+              targetTilt,
+              0.05,
+            );
+          }
+        }
       }
 
       const camDist = camera.position.length();
@@ -1735,70 +2349,76 @@ export const Boveda360: React.FC<Boveda360Props> = ({
           setTooltipNodo(nextTooltip);
         }
 
-        // 3. Etiquetas de especies cercanas al instante exacto t
-        const nuevasEtiquetas: EtiquetaProyectada[] = [];
-        const especiesVistas = new Set<string>();
-        const candidatas: Array<{ v: VentanaAcustica; pt: THREE.Vector3; esActiva: boolean; distT: number }> = [];
-
-        for (let i = 0; i < count; i++) {
-          if (i === targetIdx) continue;
-          const v = ventanasActuales[i];
-          if (!v.etiqueta || v.activa === false) continue;
-          if (filtroActual !== 'todas' && v.capa !== filtroActual) continue;
-
-          const distT = Math.abs(v.tCentro - t);
-          const esActiva = distT <= 0.35;
-          if (esActiva || distT <= 1.6) {
-            candidatas.push({
-              v,
-              pt: puntos3D[i],
-              esActiva,
-              distT,
-            });
+        // 3. Etiquetas de especies cercanas al instante exacto t (controladas por toggle "Mostrar Nombres en 3D")
+        if (!estadoRef.current.mostrarNombres3D) {
+          if (lastEtiquetasSig !== 'off') {
+            lastEtiquetasSig = 'off';
+            setEtiquetasVisibles([]);
           }
-        }
+        } else {
+          const nuevasEtiquetas: EtiquetaProyectada[] = [];
+          const especiesVistas = new Set<string>();
+          const candidatas: Array<{ v: VentanaAcustica; pt: THREE.Vector3; esActiva: boolean; distT: number }> = [];
 
-        candidatas.sort((a, b) => {
-          if (a.esActiva !== b.esActiva) return a.esActiva ? -1 : 1;
-          return a.distT - b.distT;
-        });
+          for (let i = 0; i < count; i++) {
+            if (i === targetIdx) continue;
+            const v = ventanasActuales[i];
+            if (!v.etiqueta || !esNodoVisible(i, v, filtroActual, isoActual)) continue;
 
-        let sigBuilder = '';
-        for (let i = 0; i < candidatas.length; i++) {
-          const { v, pt, esActiva } = candidatas[i];
-          const claveEspecie = v.etiqueta!;
-          if (especiesVistas.has(claveEspecie)) continue;
+            const distT = Math.abs(v.tCentro - t);
+            const esActiva = distT <= 0.35;
+            if (esActiva || distT <= 1.6) {
+              candidatas.push({
+                v,
+                pt: puntos3D[i],
+                esActiva,
+                distT,
+              });
+            }
+          }
 
-          _toPoint.copy(pt);
-          const dot = _projVec.copy(_toPoint).sub(camera.position).normalize().dot(_camDir);
-          if (dot < 0.12) continue;
-
-          _projVec.copy(_toPoint).project(camera);
-          const sx = Math.round((((_projVec.x + 1) / 2) * w) * 2) / 2;
-          const sy = Math.round((((-_projVec.y + 1) / 2) * h) * 2) / 2;
-
-          if (sx < 60 || sx > w - 60 || sy < 70 || sy > h - 130) continue;
-
-          especiesVistas.add(claveEspecie);
-          const op = esActiva ? 1 : Math.min(0.45, Number((dot * 0.55).toFixed(2)));
-          sigBuilder += `${v.id}:${esActiva ? 1 : 0}:${sx}:${sy};`;
-          nuevasEtiquetas.push({
-            id: v.id,
-            especie: claveEspecie,
-            especieCientifica: v.especieCientifica,
-            capa: v.capa,
-            x: sx,
-            y: sy,
-            esActiva,
-            opacidad: op,
+          candidatas.sort((a, b) => {
+            if (a.esActiva !== b.esActiva) return a.esActiva ? -1 : 1;
+            return a.distT - b.distT;
           });
 
-          if (nuevasEtiquetas.length >= 3) break;
-        }
+          let sigBuilder = '';
+          for (let i = 0; i < candidatas.length; i++) {
+            const { v, pt, esActiva } = candidatas[i];
+            const claveEspecie = v.etiqueta!;
+            if (especiesVistas.has(claveEspecie)) continue;
 
-        if (sigBuilder !== lastEtiquetasSig) {
-          lastEtiquetasSig = sigBuilder;
-          setEtiquetasVisibles(nuevasEtiquetas);
+            _toPoint.copy(pt);
+            const dot = _projVec.copy(_toPoint).sub(camera.position).normalize().dot(_camDir);
+            if (dot < 0.12) continue;
+
+            _projVec.copy(_toPoint).project(camera);
+            const sx = Math.round((((_projVec.x + 1) / 2) * w) * 2) / 2;
+            const sy = Math.round((((-_projVec.y + 1) / 2) * h) * 2) / 2;
+
+            if (sx < 60 || sx > w - 60 || sy < 70 || sy > h - 130) continue;
+
+            especiesVistas.add(claveEspecie);
+            const op = esActiva ? 1 : Math.min(0.45, Number((dot * 0.55).toFixed(2)));
+            sigBuilder += `${v.id}:${esActiva ? 1 : 0}:${sx}:${sy}:${claveEspecie};`;
+            nuevasEtiquetas.push({
+              id: v.id,
+              especie: claveEspecie,
+              especieCientifica: v.especieCientifica,
+              capa: v.capa,
+              x: sx,
+              y: sy,
+              esActiva,
+              opacidad: op,
+            });
+
+            if (nuevasEtiquetas.length >= 3) break;
+          }
+
+          if (sigBuilder !== lastEtiquetasSig) {
+            lastEtiquetasSig = sigBuilder;
+            setEtiquetasVisibles(nuevasEtiquetas);
+          }
         }
       }
 
@@ -1842,6 +2462,12 @@ export const Boveda360: React.FC<Boveda360Props> = ({
       nodeGeo.dispose();
       nodeMat.dispose();
       nodesInstanced.dispose();
+      if (lineMesh) {
+        esculturaGroup.remove(lineMesh);
+        lineMesh.geometry.dispose();
+        lineMesh = null;
+      }
+      lineMat.dispose();
       trailLineGeo.dispose();
       trailLineMat.dispose();
       trailGlowGeo.dispose();
@@ -1910,7 +2536,7 @@ export const Boveda360: React.FC<Boveda360Props> = ({
       const ctx = audioCtxRef.current;
       const latency = (ctx.baseLatency || 0) + (ctx.outputLatency || 0);
       return THREE.MathUtils.clamp(
-        wa.offsetSec + Math.max(0, ctx.currentTime - wa.startCtxTime - latency),
+        wa.offsetSec + Math.max(0, ctx.currentTime - wa.startCtxTime - latency) * wa.playbackRate,
         0,
         dur,
       );
@@ -1918,7 +2544,11 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     return THREE.MathUtils.clamp(wa.pausedAt, 0, dur);
   };
 
-  const iniciarWebAudioDesde = async (offsetSeg: number, bufferOverride?: AudioBuffer | null) => {
+  const iniciarWebAudioDesde = async (
+    offsetSeg: number,
+    bufferOverride?: AudioBuffer | null,
+    rateOverride?: number,
+  ) => {
     const bufferAUsar =
       bufferOverride ??
       (escucharFiltrado && filteredBufferRef.current ? filteredBufferRef.current : audioBuffer);
@@ -1938,9 +2568,11 @@ export const Boveda360: React.FC<Boveda360Props> = ({
 
     const dur = Math.max(0.1, bufferAUsar.duration);
     const offset = offsetSeg >= dur - 0.03 ? 0 : THREE.MathUtils.clamp(offsetSeg, 0, dur);
+    const rate = rateOverride ?? playbackRateRef.current;
 
     const source = ctx.createBufferSource();
     source.buffer = bufferAUsar;
+    source.playbackRate.value = rate;
     source.connect(ctx.destination);
     const startAt = ctx.currentTime;
 
@@ -1950,6 +2582,7 @@ export const Boveda360: React.FC<Boveda360Props> = ({
       offsetSec: offset,
       pausedAt: offset,
       duracion: dur,
+      playbackRate: rate,
     };
 
     source.onended = () => {
@@ -1958,6 +2591,8 @@ export const Boveda360: React.FC<Boveda360Props> = ({
         webAudioClockRef.current.active = false;
         webAudioClockRef.current.pausedAt = 0;
         estadoRef.current.tiempoActual = 0;
+        estadoRef.current.reproduciendoAislada = false;
+        setReproduciendoAislada(false);
         setReproduciendo(false);
         setTiempoActual(0);
       }
@@ -1966,6 +2601,38 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     bufferSourceRef.current = source;
     source.start(startAt, offset);
     setReproduciendo(true);
+  };
+
+  const handleToggleRalentizado = async () => {
+    const nextSlow = !ralentizadoActivo;
+    const nextRate = nextSlow ? 0.15 : 1.0;
+    const exactT = obtenerTiempoActualExacto();
+    playbackRateRef.current = nextRate;
+    setRalentizadoActivo(nextSlow);
+
+    if (audioBuffer) {
+      if (webAudioClockRef.current.active) {
+        await iniciarWebAudioDesde(exactT, undefined, nextRate);
+      } else {
+        webAudioClockRef.current.playbackRate = nextRate;
+      }
+      return;
+    }
+
+    const audioEl = audioRef.current;
+    if (audioEl) {
+      audioEl.playbackRate = nextRate;
+      const elAny = audioEl as HTMLAudioElement & {
+        preservesPitch?: boolean;
+        webkitPreservesPitch?: boolean;
+        mozPreservesPitch?: boolean;
+      };
+      elAny.preservesPitch = false;
+      elAny.webkitPreservesPitch = false;
+      elAny.mozPreservesPitch = false;
+      htmlClockRef.current.anchorAudioTime = audioEl.currentTime;
+      htmlClockRef.current.anchorPerfMs = performance.now();
+    }
   };
 
   // Sincronización unificada del AudioBuffer limpio cuando cambia el filtro espectral o la máscara espacial
@@ -2056,7 +2723,12 @@ export const Boveda360: React.FC<Boveda360Props> = ({
       sliderUndoTimerRef.current = null;
     }, 350);
 
-    const nextVentanas = aplicarLimpiezaInstantanea(pasaje.ventanas, spectralCache, clamped);
+    const nextVentanas = aplicarLimpiezaInstantanea(
+      pasaje.ventanas,
+      spectralCache,
+      clamped,
+      modoEspectralActivo,
+    );
     const nextMask = nextVentanas.map((v) => v.activa !== false);
     estadoRef.current.needsSpatialRecalc = true;
     setAislamientoPct(clamped);
@@ -2187,9 +2859,13 @@ export const Boveda360: React.FC<Boveda360Props> = ({
         detenerFuenteWebAudio();
         wa.pausedAt = exactT;
         estadoRef.current.tiempoActual = exactT;
+        estadoRef.current.reproduciendoAislada = false;
+        setReproduciendoAislada(false);
         setTiempoActual(exactT);
         setReproduciendo(false);
       } else {
+        estadoRef.current.reproduciendoAislada = false;
+        setReproduciendoAislada(false);
         void iniciarWebAudioDesde(wa.pausedAt);
       }
       return;
@@ -2210,6 +2886,8 @@ export const Boveda360: React.FC<Boveda360Props> = ({
   };
 
   const handleSeek = (t: number) => {
+    estadoRef.current.reproduciendoAislada = false;
+    setReproduciendoAislada(false);
     if (audioBuffer) {
       const dur = Math.max(0.1, audioBuffer.duration);
       const clamped = THREE.MathUtils.clamp(t, 0, dur);
@@ -2232,17 +2910,194 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     setTiempoActual(t);
   };
 
+  const construirPasajeMatematicoActual = (): PasajeJSON => {
+    const puntosActuales =
+      puntos3DRef.current.length === ventanasActivas.length
+        ? puntos3DRef.current
+        : proyectarPuntosEsfera360(ventanasActivas);
+    const mat = construirMatematicaCompletaPasaje(pasaje, ventanasActivas, puntosActuales, {
+      aislamientoPct,
+      frecuenciaCorteHz: cutoffHz,
+      radioMinEsfera: SPHERE_MIN_RADIUS,
+      radioMaxEsfera: SPHERE_MAX_RADIUS,
+    });
+    return {
+      ...mat,
+      fichasEspecies: {
+        ...pasaje.fichasEspecies,
+        ...fichasOverrides,
+      },
+    };
+  };
+
+  const handleToggleAislarEspecie = (nombreComun: string) => {
+    if (especieAislada === nombreComun) {
+      if (reproduciendoAislada) {
+        detenerFuenteWebAudio();
+        estadoRef.current.reproduciendoAislada = false;
+        setReproduciendoAislada(false);
+        setReproduciendo(false);
+      }
+      setEspecieAislada(null);
+      return;
+    }
+    setEspecieAislada(nombreComun);
+    setEspecieSeleccionadaNombre(nombreComun);
+  };
+
+  const handleEscucharSoloEspecie = async (resumen: EspecieDetectadaResumen) => {
+    setEspecieAislada(resumen.nombreComun);
+    setEspecieSeleccionadaNombre(resumen.nombreComun);
+
+    if (
+      reproduciendoAislada &&
+      especieAislada === resumen.nombreComun &&
+      webAudioClockRef.current.active
+    ) {
+      detenerFuenteWebAudio();
+      estadoRef.current.reproduciendoAislada = false;
+      setReproduciendoAislada(false);
+      setReproduciendo(false);
+      return;
+    }
+
+    if (!audioBuffer) {
+      const inicio = resumen.segmentos[0]?.tInicio ?? 0;
+      handleSeek(inicio);
+      setReproduciendo(true);
+      return;
+    }
+
+    const { audioBuffer: extractedBuf, timelineMap } = extraerAudioEspecieBuffer(
+      audioBuffer,
+      resumen.segmentos,
+      0.015,
+    );
+    estadoRef.current.isolatedTimelineMap = timelineMap;
+    estadoRef.current.reproduciendoAislada = true;
+    setReproduciendoAislada(true);
+    await iniciarWebAudioDesde(0, extractedBuf);
+  };
+
+  const handleDescargarAudioEspecie = async (resumen: EspecieDetectadaResumen) => {
+    if (!audioBuffer || exportandoEspecie) return;
+    setExportandoEspecie(resumen.nombreComun);
+    try {
+      const { audioBuffer: extractedBuf } = extraerAudioEspecieBuffer(
+        audioBuffer,
+        resumen.segmentos,
+        0.015,
+      );
+      const baseName = `${sanitizarNombreArchivo(resumen.ficha.nombreComun)}_limpio`;
+      if (formatoExport === 'wav') {
+        dispararDescargaBlob(codificarAudioBufferWav(extractedBuf), `${baseName}.wav`);
+      } else if (formatoExport === 'mp3') {
+        dispararDescargaBlob(await codificarAudioBufferMp3(extractedBuf), `${baseName}.mp3`);
+      } else {
+        const { blob, extension } = await codificarAudioBufferOgg(extractedBuf);
+        dispararDescargaBlob(blob, `${baseName}.${extension}`);
+      }
+    } finally {
+      setExportandoEspecie(null);
+    }
+  };
+
+  const handleExportarNubeEspecie = (resumen: EspecieDetectadaResumen) => {
+    const timelineMap = audioBuffer
+      ? extraerAudioEspecieBuffer(audioBuffer, resumen.segmentos, 0.015).timelineMap
+      : undefined;
+    const especiePasajeBase = construirPasajeIndividualEspecie(pasaje, resumen, timelineMap);
+    const ptsEspecie = proyectarPuntosEsfera360(especiePasajeBase.ventanas);
+    const especieMat = construirMatematicaCompletaPasaje(
+      especiePasajeBase,
+      especiePasajeBase.ventanas,
+      ptsEspecie,
+      {
+        aislamientoPct,
+        frecuenciaCorteHz: cutoffHz,
+        radioMinEsfera: SPHERE_MIN_RADIUS,
+        radioMaxEsfera: SPHERE_MAX_RADIUS,
+      },
+    );
+    const slug = sanitizarNombreArchivo(resumen.ficha.nombreComun);
+    const jsonBlob = new Blob([JSON.stringify(especieMat, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    dispararDescargaBlob(jsonBlob, `${slug}_puntos.json`);
+
+    const csv = generarCsvMatematicaPuntos(especieMat);
+    const csvBlob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    dispararDescargaBlob(csvBlob, `${slug}_puntos.csv`);
+  };
+
+  const handleGuardarEspecieEnNube = (resumen: EspecieDetectadaResumen) => {
+    if (!onAbrirPublicarR2) return;
+    const extracted = audioBuffer
+      ? extraerAudioEspecieBuffer(audioBuffer, resumen.segmentos, 0.015)
+      : null;
+    const especiePasajeBase = construirPasajeIndividualEspecie(
+      pasaje,
+      resumen,
+      extracted?.timelineMap,
+    );
+    const ptsEspecie = proyectarPuntosEsfera360(especiePasajeBase.ventanas);
+    const especieMat = construirMatematicaCompletaPasaje(
+      especiePasajeBase,
+      especiePasajeBase.ventanas,
+      ptsEspecie,
+      {
+        aislamientoPct,
+        frecuenciaCorteHz: cutoffHz,
+        radioMinEsfera: SPHERE_MIN_RADIUS,
+        radioMaxEsfera: SPHERE_MAX_RADIUS,
+      },
+    );
+    onAbrirPublicarR2(especieMat, extracted?.audioBuffer ?? null, {
+      tipoRegistro: 'especie',
+      especieNombre: resumen.ficha.nombreComun,
+      especieCientifica: resumen.ficha.nombreCientifico,
+      fichaEspecie: resumen.ficha,
+    });
+  };
+
+  const handleGuardarEdicionFicha = (nombreOriginal: string, fichaActualizada: FichaEspecie) => {
+    setFichasOverrides((prev) => ({
+      ...prev,
+      [nombreOriginal]: fichaActualizada,
+      [fichaActualizada.nombreComun]: fichaActualizada,
+    }));
+    setVentanasPasaje((prev) =>
+      prev.map((v) =>
+        v.etiqueta?.trim() === nombreOriginal
+          ? {
+              ...v,
+              etiqueta: fichaActualizada.nombreComun,
+              especieCientifica: fichaActualizada.nombreCientifico,
+            }
+          : v,
+      ),
+    );
+    if (especieSeleccionadaNombre === nombreOriginal) {
+      setEspecieSeleccionadaNombre(fichaActualizada.nombreComun);
+    }
+    if (especieAislada === nombreOriginal) {
+      setEspecieAislada(fichaActualizada.nombreComun);
+    }
+  };
+
   const handleExportarJSON = () => {
-    const jsonString = JSON.stringify({ ...pasaje, ventanas: ventanasActivas }, null, 2);
+    const pasajeCompleto = construirPasajeMatematicoActual();
+    const jsonString = JSON.stringify(pasajeCompleto, null, 2);
     const blob = new Blob([jsonString], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${pasaje.id || 'pasaje'}.json`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    dispararDescargaBlob(blob, `${pasaje.id || 'pasaje'}.json`);
+  };
+
+  const handleExportarMatematicaCSV = () => {
+    const pasajeCompleto = construirPasajeMatematicoActual();
+    const csv = generarCsvMatematicaPuntos(pasajeCompleto);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const nombreBase = sanitizarNombreArchivo(pasaje.titulo || pasaje.id);
+    dispararDescargaBlob(blob, `${nombreBase}_matematica_puntos.csv`);
   };
 
   const handleDescargarAudioLimpio = async () => {
@@ -2284,11 +3139,77 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     }
   };
 
+  const handlePrepararPublicacionR2 = async () => {
+    if (!onAbrirPublicarR2) return;
+    const pasajeEditado = construirPasajeMatematicoActual();
+
+    if (!audioBuffer) {
+      onAbrirPublicarR2(pasajeEditado, null);
+      return;
+    }
+
+    let baseBuf: AudioBuffer;
+    if (aislamientoPct <= 0) {
+      baseBuf = audioBuffer;
+    } else if (spectralBasePctRef.current === aislamientoPct && spectralBaseBufferRef.current) {
+      baseBuf = spectralBaseBufferRef.current;
+    } else {
+      baseBuf = await generarAudioLimpioBuffer(audioBuffer, aislamientoPct);
+      spectralBaseBufferRef.current = baseBuf;
+      spectralBasePctRef.current = aislamientoPct;
+    }
+
+    const bufferLimpio = activeMask.some((a) => !a)
+      ? aplicarMascaraVentanasAlBuffer(baseBuf, ventanasBaseLimpieza, activeMask)
+      : baseBuf;
+
+    onAbrirPublicarR2(pasajeEditado, bufferLimpio);
+  };
+
   const ventanaActual = useMemo(() => {
     if (!ventanasActivas.length) return null;
     const idx = buscarIndiceMasCercano(ventanasActivas, tiempoActual);
     return ventanasActivas[idx];
   }, [ventanasActivas, tiempoActual]);
+
+  const especieEnCantoActivo = useMemo(() => {
+    const etActiva = etiquetasVisibles.find((e) => e.esActiva)?.especie;
+    return etActiva || ventanaActual?.etiqueta || null;
+  }, [etiquetasVisibles, ventanaActual]);
+
+  const resumenFichaActiva = useMemo(() => {
+    if (especieAisladaResumen) return especieAisladaResumen;
+    if (especieSeleccionadaNombre) {
+      return especiesDetectadas.find((e) => e.nombreComun === especieSeleccionadaNombre) ?? null;
+    }
+    if (especieEnCantoActivo) {
+      return especiesDetectadas.find((e) => e.nombreComun === especieEnCantoActivo) ?? null;
+    }
+    return especiesDetectadas[0] ?? null;
+  }, [especieAisladaResumen, especieSeleccionadaNombre, especieEnCantoActivo, especiesDetectadas]);
+
+  const fichaActiva = useMemo(() => {
+    if (resumenFichaActiva) return resumenFichaActiva.ficha;
+    if (especieSeleccionadaNombre) {
+      return buscarFichaEspecie(especieSeleccionadaNombre, fichasOverrides, ventanaActual?.centroideHz);
+    }
+    if (especieEnCantoActivo) {
+      return buscarFichaEspecie(
+        especieEnCantoActivo,
+        fichasOverrides,
+        ventanaActual?.centroideHz,
+        ventanaActual?.especieCientifica,
+      );
+    }
+    return pasaje.especiePrincipal ?? null;
+  }, [
+    resumenFichaActiva,
+    especieSeleccionadaNombre,
+    especieEnCantoActivo,
+    fichasOverrides,
+    ventanaActual,
+    pasaje.especiePrincipal,
+  ]);
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-gradient-to-b from-[#1b362d] to-[#0c1914] text-[#f7f4eb]">
@@ -2392,33 +3313,39 @@ export const Boveda360: React.FC<Boveda360Props> = ({
             </div>
           ))}
 
-        {etiquetasVisibles.map((et) => (
-          <div
-            key={et.id}
-            style={{
-              transform: `translate3d(${et.x}px, ${et.y}px, 0) translate(-50%, -120%)`,
-              opacity: et.opacidad,
-            }}
-            className="absolute left-0 top-0"
-          >
-            <div
-              className={`border px-3 py-1.5 ${
-                et.esActiva
-                  ? 'border-[#c8a642]/85 bg-[#0c1914]/92'
-                  : 'border-[#f7f4eb]/18 bg-[#0c1914]/75'
-              }`}
+        {mostrarNombres3D &&
+          etiquetasVisibles.map((et) => (
+            <button
+              key={et.id}
+              type="button"
+              onClick={() => {
+                setEspecieSeleccionadaNombre(et.especie);
+                setMostrarFicha(true);
+              }}
+              style={{
+                transform: `translate3d(${et.x}px, ${et.y}px, 0) translate(-50%, -120%)`,
+                opacity: et.opacidad,
+              }}
+              className="pointer-events-auto absolute left-0 top-0 text-left cursor-pointer"
             >
-              <p className="font-editorial text-base leading-tight text-[#f7f4eb] whitespace-nowrap">
-                {et.especie}
-              </p>
-              {et.especieCientifica && (
-                <p className="font-editorial italic text-xs text-[#c8a642] whitespace-nowrap">
-                  {et.especieCientifica}
+              <div
+                className={`border px-3 py-1.5 transition-colors hover:border-[#c8a642] ${
+                  et.esActiva
+                    ? 'border-[#c8a642]/85 bg-[#0c1914]/94'
+                    : 'border-[#f7f4eb]/18 bg-[#0c1914]/82'
+                }`}
+              >
+                <p className="font-editorial text-base leading-tight text-[#f7f4eb] whitespace-nowrap">
+                  {et.especie}
                 </p>
-              )}
-            </div>
-          </div>
-        ))}
+                {et.especieCientifica && (
+                  <p className="font-editorial italic text-xs text-[#c8a642] whitespace-nowrap">
+                    {et.especieCientifica}
+                  </p>
+                )}
+              </div>
+            </button>
+          ))}
 
         {tooltipNodo && (
           <div
@@ -2465,267 +3392,588 @@ export const Boveda360: React.FC<Boveda360Props> = ({
         }`}
       >
         <div className="pointer-events-auto border border-[#f7f4eb]/14 bg-[#0c1914]/86 px-4 py-3">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={onVolverCatalogo}
-              className="inline-flex items-center gap-1.5 text-xs text-[#8ba89c] transition-colors hover:text-[#f7f4eb] cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              <span>Catálogo</span>
-            </button>
-            <span className="text-[#f7f4eb]/25" aria-hidden="true">
-              /
-            </span>
-            <span className="text-xs text-[#c8a642] whitespace-nowrap">{pasaje.localidad}</span>
-          </div>
-
-          <h1 className="mt-1 font-editorial text-2xl font-semibold text-[#f7f4eb] leading-tight">
-            {pasaje.titulo}
-          </h1>
-          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#8ba89c] tabular-nums">
-            <span>
-              {nodosActivosCount}/{pasaje.ventanas.length} nodos activos
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              {ventanaActual ? `${ventanaActual.centroideHz} Hz` : `${pasaje.sampleRate} Hz`}
-            </span>
-            {ventanaActual?.dispersionHz !== undefined && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>σ {ventanaActual.dispersionHz} Hz</span>
-              </>
-            )}
-          </div>
-        </div>
-
-        {/* Selector de 4 Modos de Limpieza Bioacústica + Historial */}
-        <div className="pointer-events-auto flex flex-col items-center gap-1.5 border border-[#c8a642]/30 bg-[#0c1914]/88 px-3 py-2.5 shadow-xl">
-          <div className="flex flex-wrap items-center justify-center gap-1.5">
-            <div
-              role="tablist"
-              aria-label="Modos de Limpieza Bioacústica"
-              className="flex flex-wrap items-center gap-1 border border-[#f7f4eb]/14 bg-[#1b362d]/60 p-0.5"
-            >
-              {(
-                [
-                  {
-                    id: 'auto' as ModoLimpieza,
-                    label: '1. Filtro Espectral',
-                    Icon: SlidersHorizontal,
-                    title: 'Ajuste automático con filtro pasa-altos y sustracción espectral',
-                  },
-                  {
-                    id: 'seleccion' as ModoLimpieza,
-                    label: '2. Selección (Clic)',
-                    Icon: MousePointerClick,
-                    title: 'Haz clic sobre cualquier nodo 3D para activar o silenciar',
-                  },
-                  {
-                    id: 'pincel' as ModoLimpieza,
-                    label: '3. Pincel 3D',
-                    Icon: Eraser,
-                    title: 'Arrastra el cursor esférico 3D para borrar puntos tocados',
-                  },
-                  {
-                    id: 'lazo' as ModoLimpieza,
-                    label: '4. Lazo',
-                    Icon: Lasso,
-                    title: 'Dibuja un polígono en pantalla para conservar solo su interior',
-                  },
-                ] as const
-              ).map(({ id, label, Icon, title }) => {
-                const activo = modoLimpieza === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    role="tab"
-                    aria-selected={activo}
-                    title={title}
-                    onClick={() => setModoLimpieza(id)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
-                      activo
-                        ? 'bg-[#c8a642] text-[#0c1914] font-medium'
-                        : 'text-[#f7f4eb]/80 hover:bg-[#1b362d] hover:text-[#f7f4eb]'
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                    <span>{label}</span>
-                  </button>
-                );
-              })}
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="inline-flex items-center rounded-sm bg-[#f7f4eb] px-2 py-0.5 shadow-sm">
+              <LogoAnida
+                className="h-6 w-auto object-contain"
+                onAbrirAdmin={onAbrirAdmin}
+              />
             </div>
-
-            <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={handleDeshacer}
-                disabled={undoHistory.length === 0}
-                title="Deshacer último cambio de limpieza (Ctrl+Z)"
-                className="inline-flex items-center gap-1 border border-[#f7f4eb]/20 bg-[#1b362d]/70 px-2.5 py-1.5 text-xs text-[#f7f4eb] transition-colors hover:border-[#c8a642] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                onClick={onVolverCatalogo}
+                className="inline-flex items-center gap-1.5 text-xs text-[#8ba89c] transition-colors hover:text-[#f7f4eb] cursor-pointer whitespace-nowrap shrink-0"
               >
-                <Undo2 className="h-3.5 w-3.5 text-[#c8a642]" />
-                <span>Deshacer (Ctrl+Z)</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleRestaurarTodo}
-                disabled={!hayCambiosLimpieza}
-                title="Reactivar todos los micro-nodos y restablecer el audio original"
-                className="inline-flex items-center gap-1 border border-[#f7f4eb]/20 bg-[#1b362d]/70 px-2.5 py-1.5 text-xs text-[#f7f4eb] transition-colors hover:border-[#c8a642] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap shrink-0"
-              >
-                <RotateCcw className="h-3.5 w-3.5 text-[#8ba89c]" />
-                <span>Restaurar Todo</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Sub-barra contextual del modo activo */}
-          <div className="flex flex-wrap items-center justify-center gap-3 text-[11px] text-[#8ba89c]">
-            {modoLimpieza === 'auto' && (
-              <span>
-                Usa el deslizador inferior «Aislamiento de Aves» como base espectral rápida.
-              </span>
-            )}
-            {modoLimpieza === 'seleccion' && (
-              <span>
-                Pasa el cursor para ver tiempo/Hz/estado · Clic izquierdo alterna nodo activo o
-                silenciado.
-              </span>
-            )}
-            {modoLimpieza === 'pincel' && (
-              <div className="flex flex-wrap items-center gap-3 text-[#f7f4eb]/85">
-                <label className="flex items-center gap-2 whitespace-nowrap">
-                  <span className="text-[#c8a642]">Radio Pincel</span>
-                  <input
-                    type="range"
-                    aria-label="Tamaño del pincel borrador 3D"
-                    min={1.0}
-                    max={12.0}
-                    step={0.5}
-                    value={brushRadius}
-                    onChange={(e) => setBrushRadius(parseFloat(e.target.value))}
-                    className="anida-slider w-28"
-                  />
-                  <span className="w-10 text-right tabular-nums text-[#f7f4eb]">
-                    {brushRadius.toFixed(1)} u
-                  </span>
-                </label>
-                <span className="text-[#8ba89c]">
-                  Arrastra para apagar puntos · Clic derecho o rueda para orbitar/zoom.
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>
+                  {esEstudio
+                    ? 'Estudio Acústico'
+                    : esUltrasonico
+                      ? 'Espectro Ultrasónico'
+                      : 'Paisajes Sonoros'}
                 </span>
+              </button>
+              <span className="text-[#f7f4eb]/25" aria-hidden="true">
+                /
+              </span>
+              <span className="text-xs text-[#c8a642] whitespace-nowrap">{pasaje.localidad}</span>
+            </div>
+
+            <h1 className="mt-1 font-editorial text-2xl font-semibold text-[#f7f4eb] leading-tight">
+              {pasaje.titulo}
+            </h1>
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#8ba89c] tabular-nums">
+              <span>
+                {nodosActivosCount}/{pasaje.ventanas.length} nodos activos
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {ventanaActual
+                  ? esUltrasonico
+                    ? `${(ventanaActual.centroideHz / 1000).toFixed(1)} kHz`
+                    : `${ventanaActual.centroideHz} Hz`
+                  : `${(pasaje.sampleRate / 1000).toFixed(0)} kHz`}
+              </span>
+              {ventanaActual?.dispersionHz !== undefined && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>σ {ventanaActual.dispersionHz} Hz</span>
+                </>
+              )}
+            </div>
+
+            {adminAutenticado && onAbrirBitacora && (
+              <div className="mt-2.5 pt-2 border-t border-[#f7f4eb]/12 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onAbrirBitacora}
+                  className="inline-flex items-center gap-1.5 border border-[#c8a642]/70 bg-[#1b362d]/90 px-2.5 py-1 text-[11px] font-medium text-[#f7f4eb] transition-colors hover:bg-[#c8a642] hover:text-[#0c1914] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <BookOpen className="h-3 w-3 text-[#c8a642]" />
+                  <span>Bitácora I+D y Manuales</span>
+                </button>
               </div>
             )}
-            {modoLimpieza === 'lazo' && (
-              <span>
-                Traza un lazo cerrado alrededor del canto de interés; al soltar se silenciará el
-                exterior.
-              </span>
+          </div>
+
+          {/* Selector de 4 Modos de Limpieza Bioacústica + Historial (Exclusivo de Estudio Acústico) */}
+          {esEstudio && (
+            <div className="pointer-events-auto flex flex-col items-center gap-1.5 border border-[#c8a642]/30 bg-[#0c1914]/88 px-3 py-2.5 shadow-xl">
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                <div
+                  role="tablist"
+                  aria-label="Modos de Limpieza Bioacústica"
+                  className="flex flex-wrap items-center gap-1 border border-[#f7f4eb]/14 bg-[#1b362d]/60 p-0.5"
+                >
+                  {(
+                    [
+                      {
+                        id: 'auto' as ModoLimpieza,
+                        label: '1. Filtro Espectral',
+                        Icon: SlidersHorizontal,
+                        title: 'Ajuste automático con filtro pasa-altos y sustracción espectral',
+                      },
+                      {
+                        id: 'seleccion' as ModoLimpieza,
+                        label: '2. Selección (Clic)',
+                        Icon: MousePointerClick,
+                        title: 'Haz clic sobre cualquier nodo 3D para activar o silenciar',
+                      },
+                      {
+                        id: 'pincel' as ModoLimpieza,
+                        label: '3. Pincel 3D',
+                        Icon: Eraser,
+                        title: 'Arrastra el cursor esférico 3D para borrar puntos tocados',
+                      },
+                      {
+                        id: 'lazo' as ModoLimpieza,
+                        label: '4. Lazo',
+                        Icon: Lasso,
+                        title: 'Dibuja un polígono en pantalla para conservar solo su interior',
+                      },
+                    ] as const
+                  ).map(({ id, label, Icon, title }) => {
+                    const activo = modoLimpieza === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        role="tab"
+                        aria-selected={activo}
+                        title={title}
+                        onClick={() => setModoLimpieza(id)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                          activo
+                            ? 'bg-[#c8a642] text-[#0c1914] font-medium'
+                            : 'text-[#f7f4eb]/80 hover:bg-[#1b362d] hover:text-[#f7f4eb]'
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5" />
+                        <span>{label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleDeshacer}
+                    disabled={undoHistory.length === 0}
+                    title="Deshacer último cambio de limpieza (Ctrl+Z)"
+                    className="inline-flex items-center gap-1 border border-[#f7f4eb]/20 bg-[#1b362d]/70 px-2.5 py-1.5 text-xs text-[#f7f4eb] transition-colors hover:border-[#c8a642] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                  >
+                    <Undo2 className="h-3.5 w-3.5 text-[#c8a642]" />
+                    <span>Deshacer (Ctrl+Z)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleRestaurarTodo}
+                    disabled={!hayCambiosLimpieza}
+                    title="Reactivar todos los micro-nodos y restablecer el audio original"
+                    className="inline-flex items-center gap-1 border border-[#f7f4eb]/20 bg-[#1b362d]/70 px-2.5 py-1.5 text-xs text-[#f7f4eb] transition-colors hover:border-[#c8a642] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5 text-[#8ba89c]" />
+                    <span>Restaurar Todo</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Sub-barra contextual del modo activo */}
+              <div className="flex flex-wrap items-center justify-center gap-3 text-[11px] text-[#8ba89c]">
+                {modoLimpieza === 'auto' && (
+                  <span>
+                    Usa el deslizador inferior «Aislamiento de Aves» como base espectral rápida.
+                  </span>
+                )}
+                {modoLimpieza === 'seleccion' && (
+                  <span>
+                    Pasa el cursor para ver tiempo/Hz/estado · Clic izquierdo alterna nodo activo o
+                    silenciado.
+                  </span>
+                )}
+                {modoLimpieza === 'pincel' && (
+                  <div className="flex flex-wrap items-center gap-3 text-[#f7f4eb]/85">
+                    <label className="flex items-center gap-2 whitespace-nowrap">
+                      <span className="text-[#c8a642]">Radio Pincel</span>
+                      <input
+                        type="range"
+                        aria-label="Tamaño del pincel borrador 3D"
+                        min={1.0}
+                        max={12.0}
+                        step={0.5}
+                        value={brushRadius}
+                        onChange={(e) => setBrushRadius(parseFloat(e.target.value))}
+                        className="anida-slider w-28"
+                      />
+                      <span className="w-10 text-right tabular-nums text-[#f7f4eb]">
+                        {brushRadius.toFixed(1)} u
+                      </span>
+                    </label>
+                    <span className="text-[#8ba89c]">
+                      Arrastra para apagar puntos · Clic derecho o rueda para orbitar/zoom.
+                    </span>
+                  </div>
+                )}
+                {modoLimpieza === 'lazo' && (
+                  <span>
+                    Traza un lazo cerrado alrededor del canto de interés; al soltar se silenciará el
+                    exterior.
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Telemetría en tiempo real, barra vertical de frecuencia y control de Rotación Orbital en esquina superior derecha */}
+          <div className="pointer-events-auto flex flex-col items-end gap-2.5">
+            <div className="flex items-stretch gap-3">
+              <div className="flex flex-col items-end justify-between border border-[#c8a642]/30 bg-[#0c1914]/90 px-4 py-2.5 shadow-xl font-mono text-xs tabular-nums">
+                <div className="flex items-center gap-2 text-[#8ba89c]">
+                  <span className="text-[10px] uppercase tracking-wider text-[#c8a642]">
+                    {esUltrasonico ? 'Espectro Ultrasónico' : 'Telemetría en Vivo'}
+                  </span>
+                </div>
+                <div className="mt-1 flex flex-col items-end gap-0.5 text-[#f7f4eb]">
+                  <div>
+                    <span className="text-[#8ba89c]">Amplitud: </span>
+                    <span className="text-[#feca57] font-semibold">
+                      {(ventanaActual?.amplitud ?? ventanaActual?.actividadVocal ?? 0).toFixed(4)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[#8ba89c]">Tiempo: </span>
+                    <span className="text-[#f7f4eb]">{tiempoActual.toFixed(2)}s</span>
+                  </div>
+                  <div>
+                    <span className="text-[#8ba89c]">Frec: </span>
+                    <span className={esUltrasonico ? 'text-[#d946ef]' : 'text-[#00d2d3]'}>
+                      {esUltrasonico
+                        ? `${((ventanaActual?.centroideHz ?? 0) / 1000).toFixed(1)} kHz`
+                        : `${ventanaActual?.centroideHz ?? 0} Hz`}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-col items-center justify-between border border-[#c8a642]/30 bg-[#0c1914]/90 px-2 py-2 shadow-xl">
+                {esUltrasonico ? (
+                  <>
+                    <span className="text-[9px] font-mono text-[#f8fafc]">96k</span>
+                    <div className="my-1 h-24 w-2.5 rounded-full bg-gradient-to-b from-[#f8fafc] via-[#d946ef] via-[#8b5cf6] to-[#6366f1] shadow-inner" />
+                    <span className="text-[9px] font-mono text-[#6366f1]">20k</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-[9px] font-mono text-[#feca57]">20k</span>
+                    <div className="my-1 h-24 w-2.5 rounded-full bg-gradient-to-b from-[#ff9ff3] via-[#ff6b6b] via-[#feca57] via-[#00d2d3] to-[#2ecc71] shadow-inner" />
+                    <span className="text-[9px] font-mono text-[#2ecc71]">20Hz</span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {esUltrasonico && (
+              <button
+                type="button"
+                onClick={() => void handleToggleRalentizado()}
+                className={`flex items-center justify-between gap-3 border px-4 py-2 shadow-xl text-xs transition-colors cursor-pointer ${
+                  ralentizadoActivo
+                    ? 'border-[#d946ef] bg-[#2a1538]/95 text-[#f8fafc]'
+                    : 'border-[#8b5cf6]/45 bg-[#0c1914]/94 text-[#f7f4eb] hover:border-[#d946ef]'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2 font-editorial font-medium">
+                  <Gauge className="h-3.5 w-3.5 text-[#d946ef]" />
+                  <span>Escucha Ralentizada (0.15x)</span>
+                </span>
+                <span className="font-mono text-[11px] text-[#d946ef]">
+                  {ralentizadoActivo ? 'ACTIVA' : '1.0x'}
+                </span>
+              </button>
+            )}
+
+            {/* Pill flotante compacta de Rotación Orbital y Selector de Modos de Giro */}
+            <div className="flex flex-wrap items-center gap-3 border border-[#c8a642]/35 bg-[#0c1914]/94 px-4 py-2.5 shadow-xl text-xs text-[#f7f4eb]">
+              <div className="flex items-center gap-2">
+                <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={autoOrbitActivo}
+                    onChange={(e) => setAutoOrbitActivo(e.target.checked)}
+                    className="rounded border-[#c8a642] bg-[#1b362d] text-[#c8a642] focus:ring-[#c8a642]"
+                  />
+                  <span className="font-editorial font-medium text-[#c8a642] whitespace-nowrap">Auto-Rotar</span>
+                </label>
+
+                {autoOrbitActivo && (
+                  <div className="flex items-center gap-1.5 pl-2 border-l border-[#f7f4eb]/15">
+                    <input
+                      type="range"
+                      aria-label="Velocidad de rotación orbital"
+                      min={0.1}
+                      max={10.0}
+                      step={0.1}
+                      value={autoOrbitVelocidad}
+                      onChange={(e) => setAutoOrbitVelocidad(parseFloat(e.target.value))}
+                      className="anida-slider w-16 sm:w-20"
+                    />
+                    <span className="w-7 text-right font-mono text-[11px] text-[#feca57] tabular-nums">
+                      {autoOrbitVelocidad.toFixed(1)}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {autoOrbitActivo && (
+                <div className="flex items-center gap-1 pl-2 border-l border-[#f7f4eb]/15">
+                  {(
+                    [
+                      { id: 'orbital', label: 'Orbital' },
+                      { id: 'predictivo', label: 'Predictivo' },
+                      { id: 'inmersivo', label: 'Inmersivo' },
+                    ] as const
+                  ).map(({ id, label }) => {
+                    const activo = modoGiro === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setModoGiro(id)}
+                        className={`px-2 py-1 text-[11px] transition-colors duration-150 cursor-pointer whitespace-nowrap ${
+                          activo
+                            ? 'bg-[#c8a642] text-[#0c1914] font-medium'
+                            : 'text-[#f7f4eb]/75 hover:bg-[#1b362d] hover:text-[#f7f4eb]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Slider minimalista de Estela / Lifetime */}
+            <div className="flex items-center justify-between gap-3 border border-[#c8a642]/35 bg-[#0c1914]/94 px-4 py-2 shadow-xl text-xs text-[#f7f4eb]">
+              <span className="font-editorial font-medium text-[#c8a642] whitespace-nowrap">Estela / Lifetime</span>
+              <div className="flex items-center gap-2">
+                <input
+                  type="range"
+                  aria-label="Duración de estela y decaimiento"
+                  min={0.1}
+                  max={5.0}
+                  step={0.1}
+                  value={estelaLifetime}
+                  onChange={(e) => {
+                    const val = parseFloat(e.target.value);
+                    setEstelaLifetime(val);
+                    estelaLifetimeRef.current = val;
+                    estadoRef.current.estelaLifetime = val;
+                  }}
+                  className="anida-slider w-20 sm:w-24"
+                />
+                <span className="w-8 text-right font-mono text-[11px] text-[#feca57] tabular-nums">
+                  {estelaLifetime.toFixed(1)}s
+                </span>
+              </div>
+            </div>
+
+            {/* Controles elegibles de Visualización: Nombres en 3D y Ficha Característica */}
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setMostrarNombres3D((prev) => !prev)}
+                aria-pressed={mostrarNombres3D}
+                className={`inline-flex items-center gap-1.5 border px-3 py-1.5 text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  mostrarNombres3D
+                    ? 'border-[#c8a642] bg-[#1b362d]/95 text-[#f7f4eb]'
+                    : 'border-[#f7f4eb]/20 bg-[#0c1914]/94 text-[#8ba89c] hover:border-[#c8a642]/50 hover:text-[#f7f4eb]'
+                }`}
+              >
+                <Tag className="h-3.5 w-3.5 text-[#c8a642]" />
+                <span>Mostrar Nombres en 3D</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMostrarFicha((prev) => !prev)}
+                aria-pressed={mostrarFicha}
+                className={`inline-flex items-center gap-1.5 border px-3 py-1.5 text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  mostrarFicha
+                    ? 'border-[#c8a642] bg-[#1b362d]/95 text-[#f7f4eb]'
+                    : 'border-[#f7f4eb]/20 bg-[#0c1914]/94 text-[#8ba89c] hover:border-[#c8a642]/50 hover:text-[#f7f4eb]'
+                }`}
+              >
+                <BookOpen className="h-3.5 w-3.5 text-[#c8a642]" />
+                <span>Ficha Característica</span>
+              </button>
+            </div>
+
+            {/* Panel lateral de Estudio: Especies Detectadas y Extracción Individual */}
+            {esEstudio && especiesDetectadas.length > 0 && (
+              <div className="w-[min(360px,calc(100vw-2.5rem))] border border-[#c8a642]/35 bg-[#0c1914]/94 text-[#f7f4eb] shadow-2xl">
+                <button
+                  type="button"
+                  onClick={() => setMostrarPanelEspecies((prev) => !prev)}
+                  className="flex w-full items-center justify-between gap-2 border-b border-[#f7f4eb]/10 px-3.5 py-2.5 text-left text-xs cursor-pointer hover:bg-[#1b362d]/45"
+                >
+                  <span className="inline-flex items-center gap-2 font-medium text-[#c8a642]">
+                    <Feather className="h-3.5 w-3.5" />
+                    <span>Especies Detectadas en este Pasaje ({especiesDetectadas.length})</span>
+                  </span>
+                  {mostrarPanelEspecies ? (
+                    <ChevronUp className="h-4 w-4 text-[#8ba89c]" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4 text-[#8ba89c]" />
+                  )}
+                </button>
+
+                {mostrarPanelEspecies && (
+                  <div className="max-h-[42vh] overflow-y-auto divide-y divide-[#f7f4eb]/10">
+                    {especiesDetectadas.map((esp) => {
+                      const estaAislada = especieAislada === esp.nombreComun;
+                      const sonandoEsta = estaAislada && reproduciendoAislada;
+                      const descargandoEsta = exportandoEspecie === esp.nombreComun;
+
+                      return (
+                        <div
+                          key={esp.nombreComun}
+                          className={`p-3 text-xs transition-colors ${
+                            estaAislada ? 'bg-[#1b362d]/70' : ''
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEspecieSeleccionadaNombre(esp.nombreComun);
+                                setMostrarFicha(true);
+                              }}
+                              className="min-w-0 text-left cursor-pointer group"
+                            >
+                              <p className="font-editorial text-lg font-semibold text-[#f7f4eb] leading-tight group-hover:text-[#c8a642] truncate">
+                                {esp.nombreComun}
+                              </p>
+                              <p className="font-editorial italic text-xs text-[#c8a642] truncate">
+                                {esp.nombreCientifico}
+                              </p>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleToggleAislarEspecie(esp.nombreComun)}
+                              className={`inline-flex items-center gap-1 border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                estaAislada
+                                  ? 'border-[#c8a642] bg-[#c8a642] text-[#0c1914]'
+                                  : 'border-[#c8a642]/45 bg-[#1b362d]/60 text-[#f7f4eb] hover:border-[#c8a642]'
+                              }`}
+                            >
+                              <Focus className="h-3 w-3" />
+                              <span>{estaAislada ? 'Ver todas' : 'Aislar Especie'}</span>
+                            </button>
+                          </div>
+
+                          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[10px] font-mono text-[#8ba89c] tabular-nums">
+                            <span>{esp.duracionTotalSeg.toFixed(1)}s</span>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              {esp.minHz}–{esp.maxHz} Hz
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>{esp.ventanasCount} nodos</span>
+                          </div>
+
+                          <div className="mt-2.5 grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void handleEscucharSoloEspecie(esp)}
+                              className={`inline-flex items-center justify-center gap-1.5 border px-2 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                                sonandoEsta
+                                  ? 'border-[#2ecc71] bg-[#2ecc71]/20 text-[#f7f4eb]'
+                                  : 'border-[#f7f4eb]/18 bg-[#1b362d]/50 text-[#f7f4eb] hover:border-[#c8a642]'
+                              }`}
+                            >
+                              {sonandoEsta ? (
+                                <Pause className="h-3 w-3 text-[#2ecc71]" />
+                              ) : (
+                                <Play className="h-3 w-3 text-[#c8a642]" />
+                              )}
+                              <span>{sonandoEsta ? 'Pausar ave' : 'Escuchar solo esta ave'}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={!audioBuffer || descargandoEsta}
+                              onClick={() => void handleDescargarAudioEspecie(esp)}
+                              className="inline-flex items-center justify-center gap-1.5 border border-[#f7f4eb]/18 bg-[#1b362d]/50 px-2 py-1.5 text-[11px] text-[#f7f4eb] transition-colors hover:border-[#c8a642] disabled:opacity-40 whitespace-nowrap cursor-pointer"
+                            >
+                              <FileDown className="h-3 w-3 text-[#c8a642]" />
+                              <span>
+                                {descargandoEsta
+                                  ? 'Extrayendo…'
+                                  : `Audio (${formatoExport.toUpperCase()})`}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleExportarNubeEspecie(esp)}
+                              className="inline-flex items-center justify-center gap-1.5 border border-[#f7f4eb]/18 bg-[#1b362d]/50 px-2 py-1.5 text-[11px] text-[#f7f4eb] transition-colors hover:border-[#c8a642] whitespace-nowrap cursor-pointer"
+                            >
+                              <Download className="h-3 w-3 text-[#c8a642]" />
+                              <span>Nube JSON + CSV</span>
+                            </button>
+
+                            {onAbrirPublicarR2 && (
+                              <button
+                                type="button"
+                                onClick={() => handleGuardarEspecieEnNube(esp)}
+                                className="inline-flex items-center justify-center gap-1.5 border border-[#c8a642]/55 bg-[#c8a642]/18 px-2 py-1.5 text-[11px] font-medium text-[#feca57] transition-colors hover:bg-[#c8a642] hover:text-[#0c1914] whitespace-nowrap cursor-pointer"
+                              >
+                                <CloudUpload className="h-3 w-3" />
+                                <span>
+                                  {adminAutenticado ? 'Guardar en Nube' : 'Nube (Admin)'}
+                                </span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             )}
           </div>
-        </div>
+        </header>
 
-        {/* Leyenda de gradiente de frecuencia + controles sutiles de cámara (FOV y Zoom) */}
-        <div className="pointer-events-auto flex flex-col items-end gap-2">
-          <div className="hidden sm:flex items-center gap-4 border border-[#f7f4eb]/14 bg-[#0c1914]/84 px-4 py-2 text-xs text-[#f7f4eb]/80">
-            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-              <span className="h-2 w-2 rounded-full bg-[#8ba89c]" aria-hidden="true" />
-              Graves · Bosque
-            </span>
-            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-              <span className="h-2 w-2 rounded-full bg-[#c8a642]" aria-hidden="true" />
-              Medios
-            </span>
-            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-              <span className="h-2 w-2 rounded-full bg-[#f7f4eb]" aria-hidden="true" />
-              Trinos agudos
-            </span>
+        {/* Ficha Característica Naturalista (elegible en Paisajes Sonoros y Estudio Acústico) */}
+        {mostrarFicha && !modoContemplacion && fichaActiva && (
+          <div className="pointer-events-none fixed left-5 bottom-36 z-20 w-[min(360px,calc(100vw-2.5rem))]">
+            <FichaEspecieCard
+              ficha={fichaActiva}
+              enCantoActivo={especieEnCantoActivo === fichaActiva.nombreComun}
+              aislada={especieAislada === fichaActiva.nombreComun}
+              duracionDetectadaSeg={resumenFichaActiva?.duracionTotalSeg}
+              ventanasCount={resumenFichaActiva?.ventanasCount}
+              editable={esEstudio}
+              adminAutenticado={adminAutenticado}
+              onGuardarFicha={handleGuardarEdicionFicha}
+              onCerrar={() => setMostrarFicha(false)}
+            />
           </div>
+        )}
 
-          <div className="flex flex-wrap items-center gap-4 border border-[#f7f4eb]/14 bg-[#0c1914]/84 px-4 py-2 text-xs text-[#f7f4eb]/80">
-            <label className="flex items-center gap-2 whitespace-nowrap">
-              <span className="text-[#8ba89c]">FOV</span>
-              <input
-                type="range"
-                aria-label="Ángulo de visión (FOV)"
-                min={55}
-                max={120}
-                step={1}
-                value={fov}
-                onChange={(e) => handleChangeFov(parseFloat(e.target.value))}
-                className="anida-slider w-20 sm:w-24"
-              />
-              <span className="w-8 text-right tabular-nums text-[#f7f4eb]">{fov}°</span>
-            </label>
+        {/* Botón para salir de Modo Contemplación */}
+        {modoContemplacion && (
+          <button
+            type="button"
+            onClick={() => setModoContemplacion(false)}
+            className="fixed bottom-5 right-5 z-30 inline-flex items-center gap-2 border border-[#c8a642]/45 bg-[#0c1914]/80 px-3.5 py-2 text-xs text-[#f7f4eb] transition-opacity duration-200 hover:border-[#c8a642] cursor-pointer"
+          >
+            <Eye className="h-3.5 w-3.5 text-[#c8a642]" />
+            <span>Mostrar controles</span>
+          </button>
+        )}
 
-            <span className="hidden sm:inline text-[#f7f4eb]/20" aria-hidden="true">
-              |
-            </span>
-
-            <label className="flex items-center gap-2 whitespace-nowrap">
-              <span className="text-[#8ba89c]">Zoom</span>
-              <input
-                type="range"
-                aria-label="Zoom y perspectiva orbital"
-                min={ZOOM_MIN}
-                max={ZOOM_MAX}
-                step={0.5}
-                value={zoomDist}
-                onChange={(e) => handleChangeZoom(parseFloat(e.target.value))}
-                className="anida-slider w-20 sm:w-24"
-              />
-              <span className="w-14 text-right tabular-nums text-[#f7f4eb]">
-                {zoomDist <= 4 ? 'Centro' : `${zoomDist.toFixed(0)} u`}
-              </span>
-            </label>
-          </div>
-        </div>
-      </header>
-
-      {/* Botón para salir de Modo Contemplación */}
-      {modoContemplacion && (
-        <button
-          type="button"
-          onClick={() => setModoContemplacion(false)}
-          className="fixed bottom-5 right-5 z-30 inline-flex items-center gap-2 border border-[#c8a642]/45 bg-[#0c1914]/80 px-3.5 py-2 text-xs text-[#f7f4eb] transition-opacity duration-200 hover:border-[#c8a642] cursor-pointer"
-        >
-          <Eye className="h-3.5 w-3.5 text-[#c8a642]" />
-          <span>Mostrar controles</span>
-        </button>
-      )}
-
-      {/* Barra inferior flotante */}
-      <BarraFlotante
-        pasaje={pasaje}
-        territorios={territorios}
-        reproduciendo={reproduciendo}
-        tieneAudio={Boolean(audioBuffer || audioUrl)}
-        puedeFiltrarAudio={Boolean(audioBuffer)}
-        tiempoActual={tiempoActual}
-        capaFiltro={capaFiltro}
-        aislamientoPct={aislamientoPct}
-        cutoffHz={cutoffHz}
-        escucharFiltrado={escucharFiltrado}
-        procesandoAudioFiltro={procesandoAudioFiltro}
-        formatoExport={formatoExport}
-        exportandoAudio={exportandoAudio}
-        progresoExportAudio={progresoExportAudio}
-        nodosActivosCount={nodosActivosCount}
-        modoContemplacion={modoContemplacion}
-        onTogglePlay={togglePlay}
-        onSeek={handleSeek}
-        onCambiarTerritorio={onCambiarTerritorio}
-        onCambiarCapa={setCapaFiltro}
-        onCambiarAislamiento={handleCambiarAislamiento}
-        onToggleEscucharFiltrado={handleToggleEscucharFiltrado}
-        onCambiarFormatoExport={setFormatoExport}
-        onDescargarAudioLimpio={handleDescargarAudioLimpio}
-        onExportarJSON={handleExportarJSON}
-        onToggleContemplacion={() => setModoContemplacion((v) => !v)}
-      />
+        {/* Barra inferior flotante */}
+        <BarraFlotante
+          perfilVista={perfilVista}
+          esUltrasonico={esUltrasonico}
+          ralentizadoActivo={ralentizadoActivo}
+          onToggleRalentizado={() => void handleToggleRalentizado()}
+          pasaje={pasaje}
+          territorios={territorios}
+          reproduciendo={reproduciendo}
+          tieneAudio={Boolean(audioBuffer || audioUrl)}
+          puedeFiltrarAudio={Boolean(audioBuffer)}
+          tiempoActual={tiempoActual}
+          capaFiltro={capaFiltro}
+          aislamientoPct={aislamientoPct}
+          cutoffHz={cutoffHz}
+          escucharFiltrado={escucharFiltrado}
+          procesandoAudioFiltro={procesandoAudioFiltro}
+          formatoExport={formatoExport}
+          exportandoAudio={exportandoAudio}
+          progresoExportAudio={progresoExportAudio}
+          nodosActivosCount={nodosActivosCount}
+          modoContemplacion={modoContemplacion}
+          onTogglePlay={togglePlay}
+          onSeek={handleSeek}
+          onCambiarTerritorio={onCambiarTerritorio}
+          onCambiarCapa={setCapaFiltro}
+          onCambiarAislamiento={handleCambiarAislamiento}
+          onToggleEscucharFiltrado={handleToggleEscucharFiltrado}
+          onCambiarFormatoExport={setFormatoExport}
+          onDescargarAudioLimpio={handleDescargarAudioLimpio}
+          onExportarJSON={handleExportarJSON}
+          onExportarMatematicaCSV={handleExportarMatematicaCSV}
+          onToggleContemplacion={() => setModoContemplacion((v) => !v)}
+          adminAutenticado={adminAutenticado}
+          onPublicarR2={handlePrepararPublicacionR2}
+        />
     </div>
   );
 };
