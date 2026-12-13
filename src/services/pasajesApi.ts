@@ -1,4 +1,8 @@
 import { TERRITORIOS_SECANO } from '../data/territorios';
+import {
+  aplicarEdicionesPaisajes,
+  aplicarEdicionesRecorridosCF,
+} from './localEditsStore';
 import type {
   FichaEspecie,
   HotspotRecorrido360,
@@ -193,11 +197,19 @@ export async function cargarCatalogoTerritorial(): Promise<CatalogoResultado> {
     ]);
 
     if (!resPasajes.ok) {
-      return { fuente: 'local', territorios: TERRITORIOS_SECANO, pasajesD1: [] };
+      return {
+        fuente: 'local',
+        territorios: aplicarEdicionesPaisajes(TERRITORIOS_SECANO),
+        pasajesD1: [],
+      };
     }
     const contentType = resPasajes.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) {
-      return { fuente: 'local', territorios: TERRITORIOS_SECANO, pasajesD1: [] };
+      return {
+        fuente: 'local',
+        territorios: aplicarEdicionesPaisajes(TERRITORIOS_SECANO),
+        pasajesD1: [],
+      };
     }
 
     const data = (await resPasajes.json()) as ApiPasajesResponse;
@@ -222,13 +234,21 @@ export async function cargarCatalogoTerritorial(): Promise<CatalogoResultado> {
       if (combinados.length > 0) {
         return { fuente: 'd1', territorios: combinados, pasajesD1: combinados };
       }
-      return { fuente: 'd1', territorios: TERRITORIOS_SECANO, pasajesD1: [] };
+      return {
+        fuente: 'd1',
+        territorios: aplicarEdicionesPaisajes(TERRITORIOS_SECANO),
+        pasajesD1: [],
+      };
     }
   } catch {
     // Modo local sin errores
   }
 
-  return { fuente: 'local', territorios: TERRITORIOS_SECANO, pasajesD1: [] };
+  return {
+    fuente: 'local',
+    territorios: aplicarEdicionesPaisajes(TERRITORIOS_SECANO),
+    pasajesD1: [],
+  };
 }
 
 export async function obtenerEstadoAdmin(): Promise<EstadoAdminCloudflare> {
@@ -489,6 +509,166 @@ export async function publicarPasajeCloudflare({
   return { id: safeId, audioKey, jsonKey };
 }
 
+export interface ActualizarPasajeInput {
+  token: string;
+  id: string;
+  titulo: string;
+  localidad: string;
+  descripcion: string;
+  pasaje?: PasajeJSON;
+  audioBlob?: Blob | null;
+  audioExtension?: 'wav' | 'mp3' | 'ogg' | 'webm';
+  tipoRegistro?: TipoRegistroPasaje;
+  especieNombre?: string;
+  especieCientifica?: string;
+  fichaEspecie?: FichaEspecie;
+  onProgress?: (etapa: string) => void;
+}
+
+export async function actualizarPasajeCloudflare({
+  token,
+  id,
+  titulo,
+  localidad,
+  descripcion,
+  pasaje,
+  audioBlob,
+  audioExtension = 'wav',
+  tipoRegistro = 'pasaje',
+  especieNombre = '',
+  especieCientifica = '',
+  fichaEspecie,
+  onProgress,
+}: ActualizarPasajeInput): Promise<{ id: string; audioKey?: string; jsonKey?: string }> {
+  const safeId = id
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+
+  const esEspecie = tipoRegistro === 'especie';
+  const r2Prefix = esEspecie ? 'especies' : 'pasajes';
+  const versionSuffix = Date.now().toString(36).slice(-5);
+
+  let audioKey: string | undefined;
+  if (audioBlob) {
+    audioKey = `${r2Prefix}/${safeId}-${versionSuffix}.${audioExtension}`;
+    onProgress?.('Actualizando pista de audio en Cloudflare R2…');
+    const mimeAudio =
+      audioExtension === 'mp3'
+        ? 'audio/mpeg'
+        : audioExtension === 'ogg'
+          ? 'audio/ogg'
+          : audioExtension === 'webm'
+            ? 'audio/webm'
+            : 'audio/wav';
+    const resAudio = await fetch(`/api/media/${encodeURIComponent(audioKey)}`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': mimeAudio,
+      },
+      body: audioBlob,
+    });
+    if (!resAudio.ok) {
+      const err = (await resAudio.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Error al actualizar audio en R2 (${resAudio.status}).`);
+    }
+  }
+
+  let jsonKey: string | undefined;
+  if (pasaje) {
+    jsonKey = `${r2Prefix}/${safeId}-${versionSuffix}.json`;
+    onProgress?.('Actualizando cartografía pasaje.json en R2…');
+    const payloadPasaje: PasajeJSON = {
+      ...pasaje,
+      id: safeId,
+      titulo,
+      localidad,
+      descripcion,
+      tipoRegistro,
+      especiePrincipal: fichaEspecie ?? pasaje.especiePrincipal,
+    };
+    const resJson = await fetch(`/api/media/${encodeURIComponent(jsonKey)}`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payloadPasaje),
+    });
+    if (!resJson.ok) {
+      const err = (await resJson.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Error al actualizar pasaje.json en R2 (${resJson.status}).`);
+    }
+  }
+
+  if (esEspecie) {
+    onProgress?.('Actualizando ficha en registros_especies (D1)…');
+    const resEsp = await fetch('/api/especies', {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        id: safeId,
+        titulo,
+        localidad,
+        especie_nombre: especieNombre || fichaEspecie?.nombreComun || titulo,
+        especie_cientifica: especieCientifica || fichaEspecie?.nombreCientifico || '',
+        habitat: fichaEspecie?.habitat,
+        hz_min: fichaEspecie?.rangoHz?.[0],
+        hz_max: fichaEspecie?.rangoHz?.[1],
+        descripcion_canto: descripcion || fichaEspecie?.descripcionCanto,
+        ficha_json: fichaEspecie ? JSON.stringify(fichaEspecie) : undefined,
+        audio_r2_key: audioKey,
+        json_r2_key: jsonKey,
+        duracion_seg: pasaje ? Number(pasaje.duracionSeg.toFixed(2)) : undefined,
+      }),
+    });
+    if (resEsp.ok) {
+      return { id: safeId, audioKey, jsonKey };
+    }
+    if (resEsp.status !== 404) {
+      const err = (await resEsp.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Error al actualizar especie en D1 (${resEsp.status}).`);
+    }
+  }
+
+  onProgress?.('Actualizando registro en Cloudflare D1…');
+  const resD1 = await fetch('/api/pasajes', {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      id: safeId,
+      tipo_contenido: pasaje?.modoEspectral === 'ultrasonico' ? 'ultrasonico' : undefined,
+      titulo,
+      localidad,
+      descripcion,
+      audio_r2_key: audioKey,
+      json_r2_key: jsonKey,
+      duracion_seg: pasaje ? Number(pasaje.duracionSeg.toFixed(2)) : undefined,
+      sample_rate: pasaje?.sampleRate ? Math.round(pasaje.sampleRate) : undefined,
+      tipo_registro: tipoRegistro,
+      especie_nombre: especieNombre || undefined,
+      especie_cientifica: especieCientifica || undefined,
+      ficha_json: fichaEspecie ? JSON.stringify(fichaEspecie) : undefined,
+    }),
+  });
+
+  if (!resD1.ok) {
+    const err = (await resD1.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || `Error al actualizar pasaje en D1 (${resD1.status}).`);
+  }
+
+  return { id: safeId, audioKey, jsonKey };
+}
+
 export async function eliminarPasajeCloudflare(
   token: string,
   id: string,
@@ -550,7 +730,7 @@ export async function cargarRecorridosCloudflare(): Promise<RecorridoCloudflare[
     if (!contentType.includes('application/json')) return [];
     const data = (await res.json()) as { mode?: string; recorridos?: ApiRecorridoRow[] };
     if (!Array.isArray(data.recorridos)) return [];
-    return data.recorridos.map((r) => {
+    const mapped: RecorridoCloudflare[] = data.recorridos.map((r) => {
       let hotspots: HotspotRecorrido360[] = [];
       if (r.hotspots_json) {
         try {
@@ -580,6 +760,7 @@ export async function cargarRecorridosCloudflare(): Promise<RecorridoCloudflare[
         creadoEn: r.creado_en,
       };
     });
+    return data.mode === 'd1' ? mapped : aplicarEdicionesRecorridosCF(mapped);
   } catch {
     return [];
   }
@@ -723,6 +904,159 @@ export async function publicarRecorridoCloudflare({
   if (!resD1.ok) {
     const err = (await resD1.json().catch(() => ({}))) as { error?: string };
     throw new Error(err.error || `Error al registrar recorrido en D1 (${resD1.status}).`);
+  }
+
+  return { id: safeId };
+}
+
+export interface ActualizarRecorridoInput {
+  token: string;
+  id: string;
+  titulo: string;
+  localidad: string;
+  subtitulo: string;
+  ecosistema: string;
+  coordenadasGeo: string;
+  descripcion: string;
+  camaraModelo?: string;
+  grabadoraAudio?: string;
+  yawInicial?: number;
+  hotspotsJson?: string;
+  panoramaFile?: File | null;
+  audioFile?: File | null;
+  pasajeJson?: PasajeJSON | null;
+  onProgress?: (etapa: string) => void;
+}
+
+export async function actualizarRecorridoCloudflare({
+  token,
+  id,
+  titulo,
+  localidad,
+  subtitulo,
+  ecosistema,
+  coordenadasGeo,
+  descripcion,
+  camaraModelo = '',
+  grabadoraAudio = '',
+  yawInicial = 0,
+  hotspotsJson,
+  panoramaFile,
+  audioFile,
+  pasajeJson,
+  onProgress,
+}: ActualizarRecorridoInput): Promise<{ id: string }> {
+  const safeId = id
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+  const ver = Date.now().toString(36).slice(-5);
+
+  let panoramaKey: string | undefined;
+  let panoramaTipo: 'imagen' | 'video' | undefined;
+  if (panoramaFile) {
+    const rawExt = panoramaFile.name.split('.').pop()?.toLowerCase() || 'jpg';
+    const validExt = ['jpg', 'jpeg', 'png', 'webp', 'mp4', 'webm', 'mov'].includes(rawExt)
+      ? rawExt
+      : 'jpg';
+    panoramaTipo =
+      validExt === 'mp4' ||
+      validExt === 'webm' ||
+      validExt === 'mov' ||
+      panoramaFile.type.startsWith('video/')
+        ? 'video'
+        : 'imagen';
+    panoramaKey = `recorridos/${safeId}-${ver}.${validExt}`;
+    onProgress?.('Actualizando panorama 360° en Cloudflare R2…');
+    const mimePan =
+      panoramaFile.type ||
+      (validExt === 'mov'
+        ? 'video/quicktime'
+        : panoramaTipo === 'video'
+          ? `video/${validExt}`
+          : `image/${validExt === 'jpg' ? 'jpeg' : validExt}`);
+    const resPan = await fetch(`/api/media/${encodeURIComponent(panoramaKey)}`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': mimePan,
+      },
+      body: panoramaFile,
+    });
+    if (!resPan.ok) {
+      const err = (await resPan.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Error al actualizar panorama en R2 (${resPan.status}).`);
+    }
+  }
+
+  let audioKey: string | undefined;
+  if (audioFile) {
+    const aExtRaw = audioFile.name.split('.').pop()?.toLowerCase() || 'wav';
+    const aExt = ['wav', 'mp3', 'ogg', 'webm'].includes(aExtRaw) ? aExtRaw : 'wav';
+    audioKey = `recorridos/${safeId}-${ver}-audio.${aExt}`;
+    onProgress?.('Actualizando audio ambiental en Cloudflare R2…');
+    const resAudio = await fetch(`/api/media/${encodeURIComponent(audioKey)}`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': audioFile.type || `audio/${aExt === 'mp3' ? 'mpeg' : aExt}`,
+      },
+      body: audioFile,
+    });
+    if (!resAudio.ok) {
+      const err = (await resAudio.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Error al actualizar audio en R2 (${resAudio.status}).`);
+    }
+  }
+
+  let jsonKey: string | undefined;
+  if (pasajeJson) {
+    jsonKey = `recorridos/${safeId}-${ver}.json`;
+    onProgress?.('Actualizando constelación sonora 3D en R2…');
+    const resJson = await fetch(`/api/media/${encodeURIComponent(jsonKey)}`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(pasajeJson),
+    });
+    if (!resJson.ok) {
+      const err = (await resJson.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Error al actualizar JSON en R2 (${resJson.status}).`);
+    }
+  }
+
+  onProgress?.('Guardando cambios del Recorrido 360° en D1…');
+  const resD1 = await fetch('/api/recorridos', {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      id: safeId,
+      titulo,
+      localidad,
+      subtitulo,
+      ecosistema,
+      coordenadas_geo: coordenadasGeo,
+      descripcion,
+      camara_modelo: camaraModelo,
+      grabadora_audio: grabadoraAudio,
+      yaw_inicial: yawInicial,
+      hotspots_json: hotspotsJson,
+      panorama_r2_key: panoramaKey,
+      panorama_tipo: panoramaTipo,
+      audio_r2_key: audioKey,
+      json_r2_key: jsonKey,
+    }),
+  });
+  if (!resD1.ok) {
+    const err = (await resD1.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || `Error al actualizar recorrido en D1 (${resD1.status}).`);
   }
 
   return { id: safeId };

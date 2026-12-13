@@ -69,6 +69,7 @@ const MIME_BY_EXT: Record<string, string> = {
   webp: 'image/webp',
   flac: 'audio/flac',
   json: 'application/json; charset=utf-8',
+  txt: 'text/plain; charset=utf-8',
   onnx: 'application/octet-stream',
 };
 
@@ -729,6 +730,184 @@ export async function handlePasajesPost(env: Env, request: Request): Promise<Res
   }
 }
 
+export async function handlePasajesPut(env: Env, request: Request): Promise<Response> {
+  const headers = buildAdminHeaders(request);
+  if (!(await verifyAdminBearer(request, env))) {
+    return Response.json({ error: 'Sesión de administrador requerida.' }, { status: 401, headers });
+  }
+  if (!env.DB) {
+    return Response.json(
+      { error: 'Cloudflare D1 (DB binding) no configurado.' },
+      { status: 503, headers },
+    );
+  }
+
+  try {
+    const body = (await request.json()) as Partial<PasajeRow>;
+    const id = typeof body.id === 'string' ? body.id.trim().toLowerCase() : '';
+    if (!SAFE_ID_REGEX.test(id)) {
+      return Response.json(
+        { error: 'ID de pasaje inválido (usa minúsculas, números o guiones).' },
+        { status: 400, headers },
+      );
+    }
+
+    await ensurePasajesSchema(env);
+    const existing = await env.DB.prepare(
+      `SELECT id, tipo_contenido, titulo, localidad, descripcion, audio_r2_key, json_r2_key,
+              duracion_seg, sample_rate, tipo_registro, especie_nombre, especie_cientifica, ficha_json
+       FROM pasajes WHERE id = ?`,
+    )
+      .bind(id)
+      .first<PasajeRow>();
+
+    if (!existing) {
+      return Response.json({ error: 'Pasaje no encontrado en D1.' }, { status: 404, headers });
+    }
+
+    const titulo =
+      typeof body.titulo === 'string' ? body.titulo.trim().slice(0, 140) : existing.titulo;
+    const localidad =
+      typeof body.localidad === 'string' ? body.localidad.trim().slice(0, 80) : existing.localidad;
+    const descripcion =
+      typeof body.descripcion === 'string'
+        ? body.descripcion.trim().slice(0, 600)
+        : existing.descripcion;
+    const tipoContenido =
+      body.tipo_contenido !== undefined
+        ? body.tipo_contenido === 'ultrasonico'
+          ? 'ultrasonico'
+          : 'paisaje'
+        : existing.tipo_contenido === 'ultrasonico'
+          ? 'ultrasonico'
+          : 'paisaje';
+
+    let audioKey = existing.audio_r2_key;
+    if (typeof body.audio_r2_key === 'string' && body.audio_r2_key.trim()) {
+      const sanitized = sanitizeWritableR2Key(body.audio_r2_key);
+      if (!sanitized) {
+        return Response.json(
+          { error: 'La clave de audio R2 debe pertenecer a pasajes/* o especies/*.' },
+          { status: 400, headers },
+        );
+      }
+      audioKey = sanitized;
+    }
+
+    let jsonKey = existing.json_r2_key;
+    if (typeof body.json_r2_key === 'string' && body.json_r2_key.trim()) {
+      const sanitized = sanitizeWritableR2Key(body.json_r2_key);
+      if (!sanitized) {
+        return Response.json(
+          { error: 'La clave JSON R2 debe pertenecer a pasajes/* o especies/*.' },
+          { status: 400, headers },
+        );
+      }
+      jsonKey = sanitized;
+    }
+
+    const duracionSeg =
+      body.duracion_seg !== undefined ? Number(body.duracion_seg) : existing.duracion_seg;
+    if (!Number.isFinite(duracionSeg) || duracionSeg < 0 || duracionSeg > 36000) {
+      return Response.json({ error: 'Duración fuera de rango.' }, { status: 400, headers });
+    }
+
+    const sampleRateRaw =
+      body.sample_rate !== undefined ? Number(body.sample_rate) : (existing.sample_rate ?? 48000);
+    const sampleRate =
+      Number.isFinite(sampleRateRaw) && sampleRateRaw >= 8000 && sampleRateRaw <= 384000
+        ? Math.round(sampleRateRaw)
+        : 48000;
+
+    const tipoRegistro =
+      body.tipo_registro !== undefined
+        ? body.tipo_registro === 'especie'
+          ? 'especie'
+          : 'pasaje'
+        : existing.tipo_registro === 'especie'
+          ? 'especie'
+          : 'pasaje';
+
+    const especieNombre =
+      typeof body.especie_nombre === 'string'
+        ? body.especie_nombre.trim().slice(0, 120)
+        : (existing.especie_nombre ?? '');
+    const especieCientifica =
+      typeof body.especie_cientifica === 'string'
+        ? body.especie_cientifica.trim().slice(0, 140)
+        : (existing.especie_cientifica ?? '');
+    const fichaJson =
+      typeof body.ficha_json === 'string'
+        ? body.ficha_json.trim().slice(0, 4000)
+        : (existing.ficha_json ?? '');
+
+    if (!titulo || !localidad) {
+      return Response.json(
+        { error: 'Título y localidad son obligatorios.' },
+        { status: 400, headers },
+      );
+    }
+
+    await env.DB.prepare(
+      `UPDATE pasajes SET
+         tipo_contenido = ?,
+         titulo = ?,
+         localidad = ?,
+         descripcion = ?,
+         audio_r2_key = ?,
+         json_r2_key = ?,
+         duracion_seg = ?,
+         sample_rate = ?,
+         tipo_registro = ?,
+         especie_nombre = ?,
+         especie_cientifica = ?,
+         ficha_json = ?
+       WHERE id = ?`,
+    )
+      .bind(
+        tipoContenido,
+        titulo,
+        localidad,
+        descripcion,
+        audioKey,
+        jsonKey,
+        duracionSeg,
+        sampleRate,
+        tipoRegistro,
+        especieNombre,
+        especieCientifica,
+        fichaJson,
+        id,
+      )
+      .run();
+
+    if (env.BUCKET) {
+      const obsolete: string[] = [];
+      if (existing.audio_r2_key && existing.audio_r2_key !== audioKey) {
+        const k = sanitizeWritableR2Key(existing.audio_r2_key);
+        if (k) obsolete.push(k);
+      }
+      if (existing.json_r2_key && existing.json_r2_key !== jsonKey) {
+        const k = sanitizeWritableR2Key(existing.json_r2_key);
+        if (k) obsolete.push(k);
+      }
+      if (obsolete.length > 0) {
+        await env.BUCKET.delete(obsolete);
+      }
+    }
+
+    return Response.json(
+      { ok: true, id, audio_r2_key: audioKey, json_r2_key: jsonKey },
+      { status: 200, headers },
+    );
+  } catch (error) {
+    return Response.json(
+      { error: error instanceof Error ? error.message : 'Error al actualizar pasaje en D1' },
+      { status: 500, headers },
+    );
+  }
+}
+
 export async function handlePasajesDelete(env: Env, request: Request): Promise<Response> {
   const headers = buildAdminHeaders(request);
   if (!(await verifyAdminBearer(request, env))) {
@@ -1204,6 +1383,159 @@ export async function handleEspeciesPost(env: Env, request: Request): Promise<Re
   }
 }
 
+export async function handleEspeciesPut(env: Env, request: Request): Promise<Response> {
+  const headers = buildAdminHeaders(request);
+  if (!(await verifyAdminBearer(request, env))) {
+    return Response.json({ error: 'Sesión de administrador requerida.' }, { status: 401, headers });
+  }
+  if (!env.DB) {
+    return Response.json(
+      { error: 'Cloudflare D1 (DB binding) no configurado.' },
+      { status: 503, headers },
+    );
+  }
+
+  try {
+    const body = (await request.json()) as Partial<RegistroEspecieRow>;
+    const id = typeof body.id === 'string' ? body.id.trim().toLowerCase() : '';
+    if (!SAFE_ID_REGEX.test(id)) {
+      return Response.json({ error: 'ID de registro inválido.' }, { status: 400, headers });
+    }
+
+    await ensureRegistrosEspeciesSchema(env);
+    const existing = await env.DB.prepare(
+      `SELECT id, pasaje_origen_id, titulo, localidad, especie_nombre, especie_cientifica,
+              habitat, hz_min, hz_max, descripcion_canto, ficha_json, audio_r2_key, json_r2_key, duracion_seg
+       FROM registros_especies WHERE id = ?`,
+    )
+      .bind(id)
+      .first<RegistroEspecieRow>();
+
+    if (!existing) {
+      return Response.json({ error: 'Registro de especie no encontrado en D1.' }, { status: 404, headers });
+    }
+
+    const titulo =
+      typeof body.titulo === 'string' ? body.titulo.trim().slice(0, 140) : existing.titulo;
+    const localidad =
+      typeof body.localidad === 'string' ? body.localidad.trim().slice(0, 80) : existing.localidad;
+    const especieNombre =
+      typeof body.especie_nombre === 'string'
+        ? body.especie_nombre.trim().slice(0, 120)
+        : existing.especie_nombre;
+    const especieCientifica =
+      typeof body.especie_cientifica === 'string'
+        ? body.especie_cientifica.trim().slice(0, 140)
+        : existing.especie_cientifica;
+    const habitat =
+      typeof body.habitat === 'string' ? body.habitat.trim().slice(0, 240) : existing.habitat;
+    const hzMin =
+      body.hz_min !== undefined && Number.isFinite(Number(body.hz_min))
+        ? Number(body.hz_min)
+        : existing.hz_min;
+    const hzMax =
+      body.hz_max !== undefined && Number.isFinite(Number(body.hz_max))
+        ? Number(body.hz_max)
+        : existing.hz_max;
+    const descripcionCanto =
+      typeof body.descripcion_canto === 'string'
+        ? body.descripcion_canto.trim().slice(0, 1200)
+        : existing.descripcion_canto;
+    const fichaJson =
+      typeof body.ficha_json === 'string'
+        ? body.ficha_json.trim().slice(0, 4000)
+        : existing.ficha_json;
+
+    let audioKey = existing.audio_r2_key;
+    if (typeof body.audio_r2_key === 'string' && body.audio_r2_key.trim()) {
+      const sanitized = sanitizeWritableR2Key(body.audio_r2_key);
+      if (!sanitized) {
+        return Response.json({ error: 'Clave de audio R2 inválida.' }, { status: 400, headers });
+      }
+      audioKey = sanitized;
+    }
+
+    let jsonKey = existing.json_r2_key;
+    if (typeof body.json_r2_key === 'string' && body.json_r2_key.trim()) {
+      const sanitized = sanitizeWritableR2Key(body.json_r2_key);
+      if (!sanitized) {
+        return Response.json({ error: 'Clave JSON R2 inválida.' }, { status: 400, headers });
+      }
+      jsonKey = sanitized;
+    }
+
+    const duracionSeg =
+      body.duracion_seg !== undefined && Number.isFinite(Number(body.duracion_seg))
+        ? Number(body.duracion_seg)
+        : existing.duracion_seg;
+
+    if (!titulo || !localidad || !especieNombre) {
+      return Response.json(
+        { error: 'Título, localidad y nombre de especie son obligatorios.' },
+        { status: 400, headers },
+      );
+    }
+
+    await env.DB.prepare(
+      `UPDATE registros_especies SET
+         titulo = ?,
+         localidad = ?,
+         especie_nombre = ?,
+         especie_cientifica = ?,
+         habitat = ?,
+         hz_min = ?,
+         hz_max = ?,
+         descripcion_canto = ?,
+         ficha_json = ?,
+         audio_r2_key = ?,
+         json_r2_key = ?,
+         duracion_seg = ?
+       WHERE id = ?`,
+    )
+      .bind(
+        titulo,
+        localidad,
+        especieNombre,
+        especieCientifica,
+        habitat,
+        hzMin,
+        hzMax,
+        descripcionCanto,
+        fichaJson,
+        audioKey,
+        jsonKey,
+        duracionSeg,
+        id,
+      )
+      .run();
+
+    if (env.BUCKET) {
+      const obsolete: string[] = [];
+      if (existing.audio_r2_key && existing.audio_r2_key !== audioKey) {
+        const k = sanitizeWritableR2Key(existing.audio_r2_key);
+        if (k) obsolete.push(k);
+      }
+      if (existing.json_r2_key && existing.json_r2_key !== jsonKey) {
+        const k = sanitizeWritableR2Key(existing.json_r2_key);
+        if (k) obsolete.push(k);
+      }
+      if (obsolete.length > 0) {
+        await env.BUCKET.delete(obsolete);
+      }
+    }
+
+    return Response.json(
+      { ok: true, id, audio_r2_key: audioKey, json_r2_key: jsonKey },
+      { status: 200, headers },
+    );
+  } catch (error) {
+    return Response.json(
+      { error: error instanceof Error ? error.message : 'Error al actualizar especie en D1' },
+      { status: 500, headers },
+    );
+  }
+}
+
 export async function handleEspeciesDelete(env: Env, request: Request): Promise<Response> {
   const headers = buildAdminHeaders(request);
   if (!(await verifyAdminBearer(request, env))) {
@@ -1406,6 +1738,217 @@ export async function handleRecorridosPost(env: Env, request: Request): Promise<
   }
 }
 
+export async function handleRecorridosPut(env: Env, request: Request): Promise<Response> {
+  const headers = buildAdminHeaders(request);
+  if (!(await verifyAdminBearer(request, env))) {
+    return Response.json({ error: 'Sesión de administrador requerida.' }, { status: 401, headers });
+  }
+  if (!env.DB) {
+    return Response.json(
+      { error: 'Cloudflare D1 (DB binding) no configurado.' },
+      { status: 503, headers },
+    );
+  }
+
+  try {
+    const body = (await request.json()) as Partial<RecorridoRow>;
+    const id = typeof body.id === 'string' ? body.id.trim().toLowerCase() : '';
+    if (!SAFE_ID_REGEX.test(id)) {
+      return Response.json({ error: 'ID de recorrido inválido.' }, { status: 400, headers });
+    }
+
+    await ensureRecorridosSchema(env);
+    const existing = await env.DB.prepare(
+      `SELECT id, titulo, localidad, subtitulo, ecosistema, coordenadas_geo, descripcion,
+              camara_modelo, grabadora_audio, yaw_inicial, panorama_r2_key, panorama_tipo,
+              audio_r2_key, json_r2_key, hotspots_json
+       FROM recorridos WHERE id = ?`,
+    )
+      .bind(id)
+      .first<RecorridoRow>();
+
+    if (!existing) {
+      return Response.json({ error: 'Recorrido no encontrado en D1.' }, { status: 404, headers });
+    }
+
+    const titulo =
+      typeof body.titulo === 'string' ? body.titulo.trim().slice(0, 140) : existing.titulo;
+    const localidad =
+      typeof body.localidad === 'string' ? body.localidad.trim().slice(0, 80) : existing.localidad;
+    const subtitulo =
+      typeof body.subtitulo === 'string' ? body.subtitulo.trim().slice(0, 220) : existing.subtitulo;
+    const ecosistema =
+      typeof body.ecosistema === 'string'
+        ? body.ecosistema.trim().slice(0, 140)
+        : existing.ecosistema;
+    const coordenadasGeo =
+      typeof body.coordenadas_geo === 'string'
+        ? body.coordenadas_geo.trim().slice(0, 100)
+        : existing.coordenadas_geo;
+    const descripcion =
+      typeof body.descripcion === 'string'
+        ? body.descripcion.trim().slice(0, 1200)
+        : existing.descripcion;
+    const camaraModelo =
+      typeof body.camara_modelo === 'string'
+        ? body.camara_modelo.trim().slice(0, 100)
+        : (existing.camara_modelo ?? '');
+    const grabadoraAudio =
+      typeof body.grabadora_audio === 'string'
+        ? body.grabadora_audio.trim().slice(0, 100)
+        : (existing.grabadora_audio ?? '');
+
+    const yawRaw = body.yaw_inicial !== undefined ? Number(body.yaw_inicial) : (existing.yaw_inicial ?? 0);
+    const yawInicial = Number.isFinite(yawRaw) ? Math.max(-180, Math.min(180, yawRaw)) : 0;
+
+    let panoramaKey = existing.panorama_r2_key;
+    if (typeof body.panorama_r2_key === 'string' && body.panorama_r2_key.trim()) {
+      const sanitized = sanitizeWritableR2Key(body.panorama_r2_key);
+      if (!sanitized) {
+        return Response.json({ error: 'Clave de panorama R2 inválida.' }, { status: 400, headers });
+      }
+      panoramaKey = sanitized;
+    }
+
+    const panoramaTipo =
+      body.panorama_tipo !== undefined
+        ? body.panorama_tipo === 'video'
+          ? 'video'
+          : 'imagen'
+        : existing.panorama_tipo === 'video'
+          ? 'video'
+          : 'imagen';
+
+    let audioKey = existing.audio_r2_key ?? '';
+    if (body.audio_r2_key !== undefined) {
+      if (typeof body.audio_r2_key === 'string' && body.audio_r2_key.trim()) {
+        const sanitized = sanitizeWritableR2Key(body.audio_r2_key);
+        if (!sanitized) {
+          return Response.json({ error: 'Clave de audio R2 inválida.' }, { status: 400, headers });
+        }
+        audioKey = sanitized;
+      } else {
+        audioKey = '';
+      }
+    }
+
+    let jsonKey = existing.json_r2_key ?? '';
+    if (body.json_r2_key !== undefined) {
+      if (typeof body.json_r2_key === 'string' && body.json_r2_key.trim()) {
+        const sanitized = sanitizeWritableR2Key(body.json_r2_key);
+        if (!sanitized) {
+          return Response.json({ error: 'Clave JSON R2 inválida.' }, { status: 400, headers });
+        }
+        jsonKey = sanitized;
+      } else {
+        jsonKey = '';
+      }
+    }
+
+    let hotspotsJson = existing.hotspots_json ?? '[]';
+    if (body.hotspots_json !== undefined) {
+      if (typeof body.hotspots_json === 'string' && body.hotspots_json.trim()) {
+        try {
+          const parsed = JSON.parse(body.hotspots_json);
+          if (!Array.isArray(parsed)) {
+            return Response.json(
+              { error: 'El campo hotspots_json debe ser un arreglo JSON válido.' },
+              { status: 400, headers },
+            );
+          }
+          hotspotsJson = JSON.stringify(parsed).slice(0, 16000);
+        } catch {
+          return Response.json(
+            { error: 'El campo hotspots_json debe ser un arreglo JSON válido.' },
+            { status: 400, headers },
+          );
+        }
+      } else {
+        hotspotsJson = '[]';
+      }
+    }
+
+    if (!titulo || !localidad || !panoramaKey) {
+      return Response.json(
+        { error: 'Título, localidad y panorama R2 son obligatorios.' },
+        { status: 400, headers },
+      );
+    }
+
+    await env.DB.prepare(
+      `UPDATE recorridos SET
+         titulo = ?,
+         localidad = ?,
+         subtitulo = ?,
+         ecosistema = ?,
+         coordenadas_geo = ?,
+         descripcion = ?,
+         camara_modelo = ?,
+         grabadora_audio = ?,
+         yaw_inicial = ?,
+         panorama_r2_key = ?,
+         panorama_tipo = ?,
+         audio_r2_key = ?,
+         json_r2_key = ?,
+         hotspots_json = ?
+       WHERE id = ?`,
+    )
+      .bind(
+        titulo,
+        localidad,
+        subtitulo,
+        ecosistema,
+        coordenadasGeo,
+        descripcion,
+        camaraModelo,
+        grabadoraAudio,
+        yawInicial,
+        panoramaKey,
+        panoramaTipo,
+        audioKey,
+        jsonKey,
+        hotspotsJson,
+        id,
+      )
+      .run();
+
+    if (env.BUCKET) {
+      const obsolete: string[] = [];
+      if (existing.panorama_r2_key && existing.panorama_r2_key !== panoramaKey) {
+        const k = sanitizeWritableR2Key(existing.panorama_r2_key);
+        if (k) obsolete.push(k);
+      }
+      if (existing.audio_r2_key && existing.audio_r2_key !== audioKey) {
+        const k = sanitizeWritableR2Key(existing.audio_r2_key);
+        if (k) obsolete.push(k);
+      }
+      if (existing.json_r2_key && existing.json_r2_key !== jsonKey) {
+        const k = sanitizeWritableR2Key(existing.json_r2_key);
+        if (k) obsolete.push(k);
+      }
+      if (obsolete.length > 0) {
+        await env.BUCKET.delete(obsolete);
+      }
+    }
+
+    return Response.json(
+      {
+        ok: true,
+        id,
+        panorama_r2_key: panoramaKey,
+        audio_r2_key: audioKey,
+        json_r2_key: jsonKey,
+      },
+      { status: 200, headers },
+    );
+  } catch (error) {
+    return Response.json(
+      { error: error instanceof Error ? error.message : 'Error al actualizar recorrido en D1' },
+      { status: 500, headers },
+    );
+  }
+}
+
 export async function handleRecorridosDelete(env: Env, request: Request): Promise<Response> {
   const headers = buildAdminHeaders(request);
   if (!(await verifyAdminBearer(request, env))) {
@@ -1467,6 +2010,7 @@ export async function routeApiRequest(request: Request, env: Env): Promise<Respo
     }
     if (method === 'GET') return handlePasajesGet(env, request);
     if (method === 'POST') return handlePasajesPost(env, request);
+    if (method === 'PUT') return handlePasajesPut(env, request);
     if (method === 'DELETE') return handlePasajesDelete(env, request);
     return Response.json({ error: 'Método no permitido.' }, { status: 405 });
   }
@@ -1477,6 +2021,7 @@ export async function routeApiRequest(request: Request, env: Env): Promise<Respo
     }
     if (method === 'GET') return handleEspeciesGet(env, request);
     if (method === 'POST') return handleEspeciesPost(env, request);
+    if (method === 'PUT') return handleEspeciesPut(env, request);
     if (method === 'DELETE') return handleEspeciesDelete(env, request);
     return Response.json({ error: 'Método no permitido.' }, { status: 405 });
   }
@@ -1487,6 +2032,7 @@ export async function routeApiRequest(request: Request, env: Env): Promise<Respo
     }
     if (method === 'GET') return handleRecorridosGet(env);
     if (method === 'POST') return handleRecorridosPost(env, request);
+    if (method === 'PUT') return handleRecorridosPut(env, request);
     if (method === 'DELETE') return handleRecorridosDelete(env, request);
     return Response.json({ error: 'Método no permitido.' }, { status: 405 });
   }

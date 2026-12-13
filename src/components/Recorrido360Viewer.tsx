@@ -5,17 +5,30 @@ import {
   ArrowLeft,
   BookOpen,
   Compass,
+  Crosshair,
+  Droplets,
   Eye,
+  Feather,
+  FileAudio,
+  FileJson,
+  Image as ImageIcon,
+  Leaf,
   MapPin,
+  Mountain,
   Pause,
+  Pencil,
   Play,
+  Plus,
   RotateCw,
+  Save,
   Sparkles,
   Tag,
+  Trash2,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
+import { validarPasajeJSON } from '../audio/pipeline';
 import type { EstacionRecorrido360, HotspotRecorrido } from '../data/recorridosData';
 import type { PasajeJSON, VentanaAcustica } from '../types/bioacustica';
 import { LogoAnida } from './LogoAnida';
@@ -39,9 +52,20 @@ export interface RecorridoVisualData {
   pasaje: PasajeJSON | null;
 }
 
+export interface ArchivosEdicionRecorrido {
+  panoramaFile?: File | null;
+  audioFile?: File | null;
+  pasajeFile?: File | null;
+}
+
 interface Recorrido360ViewerProps {
   recorrido: RecorridoVisualData;
   adminAutenticado?: boolean;
+  abrirEditorInicial?: boolean;
+  onGuardarEdicionRecorrido?: (
+    recorridoActualizado: RecorridoVisualData,
+    archivos?: ArchivosEdicionRecorrido,
+  ) => Promise<string | void> | string | void;
   onVolver: () => void;
   onAbrirAdmin?: () => void;
   onAbrirBitacora?: () => void;
@@ -97,6 +121,16 @@ function esfericoACartesiano(azimutDeg: number, elevacionDeg: number, radio: num
     radio * Math.sin(el),
     -radio * cosEl * Math.cos(az),
   );
+}
+
+function vectorAEsferico(vec: THREE.Vector3): { azimutGrados: number; elevacionGrados: number } {
+  const len = vec.length() || 1;
+  const az = THREE.MathUtils.radToDeg(Math.atan2(vec.x, -vec.z));
+  const el = THREE.MathUtils.radToDeg(Math.asin(THREE.MathUtils.clamp(vec.y / len, -1, 1)));
+  return {
+    azimutGrados: Math.round(az),
+    elevacionGrados: Math.round(THREE.MathUtils.clamp(el, -85, 85)),
+  };
 }
 
 function proyectarVentanaConstelacion(v: VentanaAcustica, index: number, total: number): THREE.Vector3 {
@@ -158,8 +192,8 @@ function crearPanoramaSinteticoCanvas(
   // Estrellas tenues en el cenit
   ctx.fillStyle = 'rgba(247, 244, 235, 0.35)';
   for (let i = 0; i < 140; i++) {
-    const sx = ((i * 7919) % w);
-    const sy = ((i * 3571) % Math.floor(h * 0.28));
+    const sx = (i * 7919) % w;
+    const sy = (i * 3571) % Math.floor(h * 0.28);
     const sr = i % 5 === 0 ? 1.4 : 0.8;
     ctx.beginPath();
     ctx.arc(sx, sy, sr, 0, Math.PI * 2);
@@ -189,9 +223,7 @@ function crearPanoramaSinteticoCanvas(
   dibujarCordillera(42, 6, 'rgba(18, 36, 30, 0.55)', 2, 5);
   dibujarCordillera(24, 18, colores.tierraHorizonte, 3, 7);
 
-  // Detalles propios de cada ecosistema
   if (colores.elementos === 'acantilado-mar') {
-    // Reflejo marino bajo el sol y líneas de marejada
     ctx.fillStyle = 'rgba(224, 180, 128, 0.16)';
     for (let i = 0; i < 18; i++) {
       const ry = horizonY + 28 + i * 14;
@@ -199,7 +231,6 @@ function crearPanoramaSinteticoCanvas(
       ctx.fillRect(sunPx - rw / 2, ry, rw, 2.5);
     }
   } else if (colores.elementos === 'humedal-salina') {
-    // Espejos geométricos de salina reflejando el cielo
     ctx.strokeStyle = 'rgba(213, 196, 170, 0.28)';
     ctx.lineWidth = 2;
     for (let i = 0; i < 6; i++) {
@@ -210,7 +241,6 @@ function crearPanoramaSinteticoCanvas(
       ctx.strokeRect(rx, ry, 220, 48);
     }
   } else if (colores.elementos === 'espinal-bosque') {
-    // Copas de espinos y boldos en el horizonte
     ctx.fillStyle = 'rgba(14, 26, 20, 0.78)';
     for (let i = 0; i < 36; i++) {
       const tx = (i / 36) * w;
@@ -222,7 +252,6 @@ function crearPanoramaSinteticoCanvas(
     }
   }
 
-  // Banda de bruma cálida sobre el horizonte
   const mistGrad = ctx.createLinearGradient(0, horizonY - 50, 0, horizonY + 70);
   mistGrad.addColorStop(0, 'rgba(215, 200, 175, 0)');
   mistGrad.addColorStop(0.5, 'rgba(215, 200, 175, 0.22)');
@@ -240,9 +269,26 @@ function formatearTiempo(seg: number): string {
   return `${m}:${String(r).padStart(2, '0')}`;
 }
 
+function renderHotspotIcon(icono?: HotspotRecorrido['icono']) {
+  switch (icono) {
+    case 'fauna':
+      return <Feather className="h-3.5 w-3.5 text-[#c8a642] shrink-0" />;
+    case 'flora':
+      return <Leaf className="h-3.5 w-3.5 text-[#2ecc71] shrink-0" />;
+    case 'agua':
+      return <Droplets className="h-3.5 w-3.5 text-[#00d2d3] shrink-0" />;
+    case 'geologia':
+      return <Mountain className="h-3.5 w-3.5 text-[#e0b480] shrink-0" />;
+    default:
+      return <MapPin className="h-3.5 w-3.5 text-[#c8a642] shrink-0" />;
+  }
+}
+
 export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
   recorrido,
   adminAutenticado = false,
+  abrirEditorInicial = false,
+  onGuardarEdicionRecorrido,
   onVolver,
   onAbrirAdmin,
   onAbrirBitacora,
@@ -252,6 +298,10 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
+
+  const panoramaSwapInputRef = useRef<HTMLInputElement>(null);
+  const audioSwapInputRef = useRef<HTMLInputElement>(null);
+  const pasajeSwapInputRef = useRef<HTMLInputElement>(null);
 
   const [reproduciendo, setReproduciendo] = useState(false);
   const [silenciado, setSilenciado] = useState(false);
@@ -269,6 +319,42 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
   const [cargandoPanorama, setCargandoPanorama] = useState(recorrido.panoramaTipo !== 'sintetico');
   const [errorPanorama, setErrorPanorama] = useState<string | null>(null);
 
+  // Estado completo del Editor Interactivo 360°
+  const [editorAbierto, setEditorAbierto] = useState(
+    Boolean(adminAutenticado && abrirEditorInicial),
+  );
+  const [tabEditor, setTabEditor] = useState<'escena' | 'hotspots' | 'medios'>('hotspots');
+  const [tituloEdit, setTituloEdit] = useState(recorrido.titulo);
+  const [subtituloEdit, setSubtituloEdit] = useState(recorrido.subtitulo);
+  const [localidadEdit, setLocalidadEdit] = useState(recorrido.localidad);
+  const [ecosistemaEdit, setEcosistemaEdit] = useState(recorrido.ecosistema);
+  const [coordenadasEdit, setCoordenadasEdit] = useState(recorrido.coordenadasGeo);
+  const [descripcionEdit, setDescripcionEdit] = useState(recorrido.descripcion);
+  const [camaraEdit, setCamaraEdit] = useState(recorrido.camaraModelo ?? '');
+  const [grabadoraEdit, setGrabadoraEdit] = useState(recorrido.grabadoraAudio ?? '');
+  const [hotspotsEdit, setHotspotsEdit] = useState<HotspotRecorrido[]>(recorrido.hotspots ?? []);
+  const [hotspotEditandoId, setHotspotEditandoId] = useState<string | null>(
+    recorrido.hotspots?.[0]?.id ?? null,
+  );
+  const [modoColocarHotspot, setModoColocarHotspot] = useState(false);
+
+  // Reemplazo de medios locales (panorama, audio ambiental, pasaje.json)
+  const [panoramaFileSwap, setPanoramaFileSwap] = useState<File | null>(null);
+  const [panoramaPreviewUrl, setPanoramaPreviewUrl] = useState<string | null>(null);
+  const [panoramaTipoOverride, setPanoramaTipoOverride] = useState<'imagen' | 'video' | null>(null);
+  const [audioFileSwap, setAudioFileSwap] = useState<File | null>(null);
+  const [audioPreviewUrl, setAudioPreviewUrl] = useState<string | null>(null);
+  const [pasajeFileSwap, setPasajeFileSwap] = useState<File | null>(null);
+  const [pasajeEdit, setPasajeEdit] = useState<PasajeJSON | null>(recorrido.pasaje);
+
+  const [guardandoEdicion, setGuardandoEdicion] = useState(false);
+  const [mensajeGuardado, setMensajeGuardado] = useState<string | null>(null);
+
+  const hotspotVectorsRef = useRef<Array<{ hotspot: HotspotRecorrido; pos: THREE.Vector3 }>>([]);
+  const modoColocarRef = useRef(false);
+  const onColocarHotspotRef = useRef<(az: number, el: number) => void>(() => {});
+  const swapObjectUrlsRef = useRef<string[]>([]);
+
   const stateRef = useRef({
     constelacionActiva: false,
     mostrarNombres3D: true,
@@ -280,15 +366,70 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
     duracion: recorrido.pasaje?.duracionSeg ?? 24,
   });
 
+  // Limpiar object URLs creadas dentro del visor al desmontar
   useEffect(() => {
+    return () => {
+      for (const u of swapObjectUrlsRef.current) {
+        URL.revokeObjectURL(u);
+      }
+      swapObjectUrlsRef.current = [];
+    };
+  }, []);
+
+  // Sincronizar estado editable al cambiar de recorrido
+  useEffect(() => {
+    setTituloEdit(recorrido.titulo);
+    setSubtituloEdit(recorrido.subtitulo);
+    setLocalidadEdit(recorrido.localidad);
+    setEcosistemaEdit(recorrido.ecosistema);
+    setCoordenadasEdit(recorrido.coordenadasGeo);
+    setDescripcionEdit(recorrido.descripcion);
+    setCamaraEdit(recorrido.camaraModelo ?? '');
+    setGrabadoraEdit(recorrido.grabadoraAudio ?? '');
     setYawCalibrado(recorrido.yawInicial ?? 0);
-  }, [recorrido.id, recorrido.yawInicial]);
+    setHotspotsEdit(recorrido.hotspots ?? []);
+    setHotspotEditandoId(recorrido.hotspots?.[0]?.id ?? null);
+    setHotspotActivo(null);
+    setModoColocarHotspot(false);
+    setEditorAbierto(Boolean(adminAutenticado && abrirEditorInicial));
+    setPanoramaFileSwap(null);
+    setPanoramaPreviewUrl(null);
+    setPanoramaTipoOverride(null);
+    setAudioFileSwap(null);
+    setAudioPreviewUrl(null);
+    setPasajeFileSwap(null);
+    setPasajeEdit(recorrido.pasaje);
+    setDuracionAudio(recorrido.pasaje?.duracionSeg ?? 24);
+    setMensajeGuardado(null);
+  }, [recorrido, abrirEditorInicial]);
+
+  useEffect(() => {
+    if (!adminAutenticado) {
+      setEditorAbierto(false);
+      setModoColocarHotspot(false);
+    } else if (abrirEditorInicial) {
+      setEditorAbierto(true);
+    }
+  }, [adminAutenticado, abrirEditorInicial]);
+
+  useEffect(() => {
+    hotspotVectorsRef.current = hotspotsEdit.map((hs) => ({
+      hotspot: hs,
+      pos: esfericoACartesiano(hs.azimutGrados, hs.elevacionGrados, 90),
+    }));
+  }, [hotspotsEdit]);
+
+  useEffect(() => {
+    modoColocarRef.current = Boolean(
+      adminAutenticado && editorAbierto && modoColocarHotspot && !modoContemplacion,
+    );
+  }, [adminAutenticado, editorAbierto, modoColocarHotspot, modoContemplacion]);
 
   useEffect(() => {
     stateRef.current.constelacionActiva = constelacionActiva;
     stateRef.current.mostrarNombres3D = mostrarNombres3D;
     stateRef.current.estelaLifetime = estelaLifetime;
-    stateRef.current.giroSuave = giroSuave;
+    stateRef.current.giroSuave = giroSuave && !modoColocarHotspot;
     stateRef.current.yawCalibrado = yawCalibrado;
     stateRef.current.reproduciendo = reproduciendo;
     stateRef.current.tiempoActual = tiempoActual;
@@ -301,28 +442,131 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
     mostrarNombres3D,
     estelaLifetime,
     giroSuave,
+    modoColocarHotspot,
     yawCalibrado,
     reproduciendo,
     tiempoActual,
     duracionAudio,
   ]);
 
+  const agregarHotspotEnCoordenadas = (azimutGrados: number, elevacionGrados: number) => {
+    const nuevoId = `hs-${Date.now().toString(36)}`;
+    const nuevo: HotspotRecorrido = {
+      id: nuevoId,
+      titulo: `Punto ${hotspotsEdit.length + 1}`,
+      subtitulo: 'Punto de observación bioacústica',
+      descripcion: 'Describe aquí la especie, hábitat o fenómeno acústico observable en esta dirección.',
+      azimutGrados,
+      elevacionGrados,
+      especiesDestacadas: [],
+      icono: 'fauna',
+    };
+    setHotspotsEdit((prev) => [...prev, nuevo]);
+    setHotspotEditandoId(nuevoId);
+    setHotspotActivo(nuevo);
+    setTabEditor('hotspots');
+    setModoColocarHotspot(false);
+    setMensajeGuardado(`Hotspot colocado en Az ${azimutGrados}° · El ${elevacionGrados}°.`);
+  };
+
+  onColocarHotspotRef.current = agregarHotspotEnCoordenadas;
+
+  const handleAgregarHotspotEnVistaActual = () => {
+    const cam = cameraRef.current;
+    if (!cam) {
+      agregarHotspotEnCoordenadas(0, 0);
+      return;
+    }
+    const dir = new THREE.Vector3();
+    cam.getWorldDirection(dir);
+    const { azimutGrados, elevacionGrados } = vectorAEsferico(dir);
+    agregarHotspotEnCoordenadas(azimutGrados, elevacionGrados);
+  };
+
+  const handleActualizarHotspot = (id: string, patch: Partial<HotspotRecorrido>) => {
+    setHotspotsEdit((prev) =>
+      prev.map((hs) => (hs.id === id ? { ...hs, ...patch } : hs)),
+    );
+    setHotspotActivo((prev) => (prev && prev.id === id ? { ...prev, ...patch } : prev));
+  };
+
+  const handleEliminarHotspot = (id: string) => {
+    setHotspotsEdit((prev) => {
+      const next = prev.filter((h) => h.id !== id);
+      if (hotspotEditandoId === id) {
+        setHotspotEditandoId(next[0]?.id ?? null);
+      }
+      return next;
+    });
+    if (hotspotActivo?.id === id) {
+      setHotspotActivo(null);
+    }
+    setMensajeGuardado('Punto de observación eliminado.');
+  };
+
+  const handleSwapPanoramaFile = (file: File | null) => {
+    if (!file) return;
+    const ext = file.name.split('.').pop()?.toLowerCase() || '';
+    const esVideo =
+      ext === 'mp4' ||
+      ext === 'webm' ||
+      ext === 'mov' ||
+      file.type.startsWith('video/');
+    const objUrl = URL.createObjectURL(file);
+    swapObjectUrlsRef.current.push(objUrl);
+    setPanoramaFileSwap(file);
+    setPanoramaPreviewUrl(objUrl);
+    setPanoramaTipoOverride(esVideo ? 'video' : 'imagen');
+    setMensajeGuardado(`Panorama listo para vista previa (${file.name}).`);
+  };
+
+  const handleSwapAudioFile = (file: File | null) => {
+    if (!file) return;
+    const objUrl = URL.createObjectURL(file);
+    swapObjectUrlsRef.current.push(objUrl);
+    setAudioFileSwap(file);
+    setAudioPreviewUrl(objUrl);
+    setReproduciendo(false);
+    setTiempoActual(0);
+    setMensajeGuardado(`Audio ambiental reemplazado (${file.name}).`);
+  };
+
+  const handleSwapPasajeJson = async (file: File | null) => {
+    if (!file) return;
+    try {
+      const txt = await file.text();
+      const parsed = validarPasajeJSON(JSON.parse(txt));
+      setPasajeFileSwap(file);
+      setPasajeEdit(parsed);
+      setConstelacionActiva(true);
+      setMensajeGuardado(`Constelación 3D cargada (${parsed.ventanas.length} nodos).`);
+    } catch (err) {
+      setMensajeGuardado(
+        err instanceof Error ? err.message : 'El archivo pasaje.json seleccionado no es válido.',
+      );
+    }
+  };
+
+  const panoramaUrlEffective = panoramaPreviewUrl ?? recorrido.panoramaUrl;
+  const panoramaTipoEffective = panoramaTipoOverride ?? recorrido.panoramaTipo;
+  const audioUrlEffective = audioPreviewUrl ?? recorrido.audioUrl;
+
   const puntosConstelacion = useMemo(() => {
-    if (!recorrido.pasaje) return [];
-    const total = recorrido.pasaje.ventanas.length;
-    return recorrido.pasaje.ventanas.map((v, i) => ({
+    if (!pasajeEdit) return [];
+    const total = pasajeEdit.ventanas.length;
+    return pasajeEdit.ventanas.map((v, i) => ({
       ventana: v,
       pos: proyectarVentanaConstelacion(v, i, total),
     }));
-  }, [recorrido.pasaje]);
+  }, [pasajeEdit]);
 
-  // Escena Three.js 360° equirectangular + constelación sonora superpuesta opcional
+  // Escena Three.js 360° equirectangular + constelación sonora superpuesta + raycaster para hotspots
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
 
     setErrorPanorama(null);
-    setCargandoPanorama(recorrido.panoramaTipo !== 'sintetico');
+    setCargandoPanorama(panoramaTipoEffective !== 'sintetico');
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
@@ -358,7 +602,6 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
     };
     renderer.domElement.addEventListener('wheel', handleWheel, { passive: false });
 
-    // Esfera equirectangular 360°
     const sphereGeo = new THREE.SphereGeometry(140, 64, 40);
     sphereGeo.scale(-1, 1, 1);
 
@@ -370,9 +613,9 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
       side: THREE.FrontSide,
     });
 
-    if (recorrido.panoramaTipo === 'video' && recorrido.panoramaUrl) {
+    if (panoramaTipoEffective === 'video' && panoramaUrlEffective) {
       videoEl = document.createElement('video');
-      videoEl.src = recorrido.panoramaUrl;
+      videoEl.src = panoramaUrlEffective;
       videoEl.crossOrigin = 'anonymous';
       videoEl.loop = true;
       videoEl.muted = true;
@@ -393,11 +636,11 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
       panoramaTexture = vTex;
       sphereMat.map = vTex;
       sphereMat.needsUpdate = true;
-    } else if (recorrido.panoramaTipo === 'imagen' && recorrido.panoramaUrl) {
+    } else if (panoramaTipoEffective === 'imagen' && panoramaUrlEffective) {
       const loader = new THREE.TextureLoader();
       loader.setCrossOrigin('anonymous');
       loader.load(
-        recorrido.panoramaUrl,
+        panoramaUrlEffective,
         (tex) => {
           tex.colorSpace = THREE.SRGBColorSpace;
           tex.minFilter = THREE.LinearFilter;
@@ -438,12 +681,43 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
     sphereMesh.rotation.y = THREE.MathUtils.degToRad(stateRef.current.yawCalibrado);
     scene.add(sphereMesh);
 
+    // Raycasting en esfera 360° para colocar hotspots con clic
+    const raycaster = new THREE.Raycaster();
+    const mouseNdc = new THREE.Vector2();
+    let pointerDownPos: { x: number; y: number } | null = null;
+
+    const onPointerDown = (ev: PointerEvent) => {
+      if (ev.button === 0) {
+        pointerDownPos = { x: ev.clientX, y: ev.clientY };
+      }
+    };
+
+    const onPointerUp = (ev: PointerEvent) => {
+      if (ev.button !== 0 || !pointerDownPos) return;
+      const dx = ev.clientX - pointerDownPos.x;
+      const dy = ev.clientY - pointerDownPos.y;
+      pointerDownPos = null;
+      if (!modoColocarRef.current || dx * dx + dy * dy > 25) return;
+
+      const rect = renderer.domElement.getBoundingClientRect();
+      mouseNdc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      mouseNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(mouseNdc, camera);
+      const hits = raycaster.intersectObject(sphereMesh, false);
+      if (hits.length > 0) {
+        const { azimutGrados, elevacionGrados } = vectorAEsferico(hits[0].point);
+        onColocarHotspotRef.current(azimutGrados, elevacionGrados);
+      }
+    };
+
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointerup', onPointerUp);
+
     // Constelación Sonora 3D superpuesta (Toggle)
     const constelacionGroup = new THREE.Group();
     constelacionGroup.visible = stateRef.current.constelacionActiva;
     scene.add(constelacionGroup);
 
-    // Aro dorado astrolabio de horizonte alrededor del observador
     const ringGeo = new THREE.RingGeometry(23.8, 24.0, 96);
     ringGeo.rotateX(Math.PI / 2);
     const ringMat = new THREE.MeshBasicMaterial({
@@ -485,7 +759,6 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
       if (instMesh.instanceColor) instMesh.instanceColor.needsUpdate = true;
       constelacionGroup.add(instMesh);
 
-      // Telaraña de 1px sincronizada con el tiempo
       const segsPerPoint = 2;
       const totalVerts = Math.max(2, count * segsPerPoint * 2);
       const posArr = new Float32Array(totalVerts * 3);
@@ -536,17 +809,13 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
       constelacionGroup.add(lineSegments);
     }
 
-    const hotspotVectors = recorrido.hotspots.map((hs) => ({
-      hotspot: hs,
-      pos: esfericoACartesiano(hs.azimutGrados, hs.elevacionGrados, 90),
-    }));
-
     const camForward = new THREE.Vector3();
     const toHotspot = new THREE.Vector3();
     const proj = new THREE.Vector3();
     let lastTime = performance.now();
     let frameCount = 0;
     let lastEtiquetasSig = '';
+    let lastHotspotsSig = '';
     let rafId = 0;
 
     const animate = () => {
@@ -556,9 +825,8 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
       lastTime = now;
       frameCount++;
 
-      // Sincronía de reloj cuando el usuario reproduce sin audio externo o con audio
       if (stateRef.current.reproduciendo) {
-        if (audioRef.current && recorrido.audioUrl) {
+        if (audioRef.current && audioUrlEffective) {
           stateRef.current.tiempoActual = audioRef.current.currentTime;
         } else {
           stateRef.current.tiempoActual =
@@ -575,7 +843,6 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
       controls.update();
       sphereMesh.rotation.y = THREE.MathUtils.degToRad(stateRef.current.yawCalibrado);
 
-      // Visibilidad y estela de la constelación 3D
       constelacionGroup.visible = stateRef.current.constelacionActiva;
       if (stateRef.current.constelacionActiva && instMesh && puntosConstelacion.length > 0) {
         const tNow = stateRef.current.tiempoActual;
@@ -622,26 +889,36 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
         }
       }
 
-      // Proyección de hotspots y etiquetas de aves de la constelación sonora 3D
+      // Proyección de hotspots desde hotspotVectorsRef (reactivo en tiempo real sin reiniciar WebGL)
       if (frameCount % 2 === 0) {
         camera.getWorldDirection(camForward);
         const curW = container.clientWidth || width;
         const curH = container.clientHeight || height;
+        const hsVecs = hotspotVectorsRef.current;
 
-        if (hotspotVectors.length > 0) {
-          const nextProjected: HotspotProyectado[] = hotspotVectors.map(({ hotspot, pos }) => {
+        if (hsVecs.length > 0) {
+          let hsSig = '';
+          const nextProjected: HotspotProyectado[] = hsVecs.map(({ hotspot, pos }) => {
             toHotspot.copy(pos).sub(camera.position).normalize();
             const dot = camForward.dot(toHotspot);
             if (dot < 0.08) {
+              hsSig += `${hotspot.id}:0;`;
               return { hotspot, x: -999, y: -999, visible: false };
             }
             proj.copy(pos).project(camera);
-            const x = (proj.x * 0.5 + 0.5) * curW;
-            const y = (-proj.y * 0.5 + 0.5) * curH;
+            const x = Math.round((proj.x * 0.5 + 0.5) * curW);
+            const y = Math.round((-proj.y * 0.5 + 0.5) * curH);
             const onScreen = x > 30 && x < curW - 30 && y > 60 && y < curH - 70;
+            hsSig += `${hotspot.id}:${onScreen ? 1 : 0}:${x}:${y}:${hotspot.titulo}:${hotspot.icono ?? ''};`;
             return { hotspot, x, y, visible: onScreen };
           });
-          setHotspotsProyectados(nextProjected);
+          if (hsSig !== lastHotspotsSig) {
+            lastHotspotsSig = hsSig;
+            setHotspotsProyectados(nextProjected);
+          }
+        } else if (lastHotspotsSig !== '') {
+          lastHotspotsSig = '';
+          setHotspotsProyectados([]);
         }
 
         if (
@@ -686,8 +963,8 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
             if (dot < 0.12) continue;
 
             proj.copy(pos).project(camera);
-            const x = Math.round(((proj.x * 0.5 + 0.5) * curW) * 2) / 2;
-            const y = Math.round(((-proj.y * 0.5 + 0.5) * curH) * 2) / 2;
+            const x = Math.round((proj.x * 0.5 + 0.5) * curW * 2) / 2;
+            const y = Math.round((-proj.y * 0.5 + 0.5) * curH * 2) / 2;
             if (x < 50 || x > curW - 50 || y < 65 || y > curH - 100) continue;
 
             vistas.add(nombre);
@@ -734,6 +1011,8 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', handleResize);
       renderer.domElement.removeEventListener('wheel', handleWheel);
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointerup', onPointerUp);
       controls.dispose();
       sphereGeo.dispose();
       sphereMat.dispose();
@@ -755,12 +1034,19 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
       videoRef.current = null;
       renderer.dispose();
     };
-  }, [recorrido, puntosConstelacion]);
+  }, [
+    recorrido.id,
+    recorrido.panoramaColores,
+    panoramaUrlEffective,
+    panoramaTipoEffective,
+    audioUrlEffective,
+    puntosConstelacion,
+  ]);
 
   const togglePlay = async () => {
     const next = !reproduciendo;
     const audioEl = audioRef.current;
-    if (audioEl && recorrido.audioUrl) {
+    if (audioEl && audioUrlEffective) {
       if (next) {
         await audioEl.play().catch(() => {});
       } else {
@@ -780,22 +1066,73 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
 
   const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = Number(e.target.value);
-    if (audioRef.current && recorrido.audioUrl) {
+    if (audioRef.current && audioUrlEffective) {
       audioRef.current.currentTime = val;
     }
     stateRef.current.tiempoActual = val;
     setTiempoActual(val);
   };
 
+  const handleGuardarEscena = async () => {
+    if (!adminAutenticado || !onGuardarEdicionRecorrido || guardandoEdicion) return;
+    setGuardandoEdicion(true);
+    setMensajeGuardado(null);
+    try {
+      const actualizado: RecorridoVisualData = {
+        ...recorrido,
+        titulo: tituloEdit.trim() || recorrido.titulo,
+        subtitulo: subtituloEdit.trim() || recorrido.subtitulo,
+        localidad: localidadEdit.trim() || recorrido.localidad,
+        ecosistema: ecosistemaEdit.trim() || recorrido.ecosistema,
+        coordenadasGeo: coordenadasEdit.trim() || recorrido.coordenadasGeo,
+        descripcion: descripcionEdit.trim() || recorrido.descripcion,
+        camaraModelo: camaraEdit.trim() || undefined,
+        grabadoraAudio: grabadoraEdit.trim() || undefined,
+        yawInicial: yawCalibrado,
+        hotspots: hotspotsEdit,
+        panoramaUrl: panoramaUrlEffective,
+        panoramaTipo: panoramaTipoEffective,
+        audioUrl: audioUrlEffective,
+        pasaje: pasajeEdit,
+      };
+      const msg = await onGuardarEdicionRecorrido(actualizado, {
+        panoramaFile: panoramaFileSwap,
+        audioFile: audioFileSwap,
+        pasajeFile: pasajeFileSwap,
+      });
+      setMensajeGuardado(
+        typeof msg === 'string' && msg ? msg : 'Cambios del Recorrido 360° guardados.',
+      );
+    } catch (err) {
+      setMensajeGuardado(
+        err instanceof Error ? err.message : 'No se pudieron guardar los cambios del recorrido 360°.',
+      );
+    } finally {
+      setGuardandoEdicion(false);
+    }
+  };
+
+  const hotspotEnEdicion = useMemo(
+    () => hotspotsEdit.find((h) => h.id === hotspotEditandoId) ?? null,
+    [hotspotsEdit, hotspotEditandoId],
+  );
+
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#0c1914] text-[#f7f4eb] select-none">
       {/* Canvas 360° */}
-      <div ref={mountRef} className="absolute inset-0 h-full w-full cursor-grab active:cursor-grabbing" />
+      <div
+        ref={mountRef}
+        className={`absolute inset-0 h-full w-full ${
+          adminAutenticado && editorAbierto && modoColocarHotspot
+            ? 'cursor-crosshair'
+            : 'cursor-grab active:cursor-grabbing'
+        }`}
+      />
 
-      {recorrido.audioUrl && (
+      {audioUrlEffective && (
         <audio
           ref={audioRef}
-          src={recorrido.audioUrl}
+          src={audioUrlEffective}
           crossOrigin="anonymous"
           loop
           onLoadedMetadata={(e) => {
@@ -822,6 +1159,21 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
         </div>
       )}
 
+      {/* Aviso superior de modo colocación de hotspot */}
+      {adminAutenticado && editorAbierto && modoColocarHotspot && !modoContemplacion && (
+        <div className="pointer-events-none fixed left-1/2 top-20 z-30 -translate-x-1/2 border border-[#c8a642] bg-[#0c1914]/95 px-4 py-2 text-xs text-[#feca57] shadow-xl flex items-center gap-2">
+          <Crosshair className="h-3.5 w-3.5 text-[#c8a642]" />
+          <span>Haz clic sobre cualquier punto del panorama 360° para fijar un nuevo hotspot.</span>
+          <button
+            type="button"
+            onClick={() => setModoColocarHotspot(false)}
+            className="pointer-events-auto ml-2 underline text-[#f7f4eb]/80 hover:text-[#f7f4eb] cursor-pointer"
+          >
+            Cancelar
+          </button>
+        </div>
+      )}
+
       {/* Hotspots interactivos y etiquetas de especies de la constelación 3D */}
       {!modoContemplacion && (
         <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
@@ -831,11 +1183,21 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
                 <button
                   key={hotspot.id}
                   type="button"
-                  onClick={() => setHotspotActivo(hotspot)}
+                  onClick={() => {
+                    setHotspotActivo(hotspot);
+                    if (adminAutenticado && editorAbierto) {
+                      setHotspotEditandoId(hotspot.id);
+                      setTabEditor('hotspots');
+                    }
+                  }}
                   style={{ transform: `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%)` }}
-                  className="pointer-events-auto absolute left-0 top-0 group flex items-center gap-2 border border-[#c8a642]/70 bg-[#0c1914]/92 px-3 py-1.5 text-left transition-colors hover:border-[#f7f4eb] hover:bg-[#1b362d]/95 cursor-pointer"
+                  className={`pointer-events-auto absolute left-0 top-0 group flex items-center gap-2 border px-3 py-1.5 text-left transition-colors cursor-pointer ${
+                    adminAutenticado && editorAbierto && hotspotEditandoId === hotspot.id
+                      ? 'border-[#feca57] bg-[#1b362d]/95'
+                      : 'border-[#c8a642]/70 bg-[#0c1914]/92 hover:border-[#f7f4eb] hover:bg-[#1b362d]/95'
+                  }`}
                 >
-                  <MapPin className="h-3.5 w-3.5 text-[#c8a642] shrink-0" />
+                  {renderHotspotIcon(hotspot.icono)}
                   <span className="font-editorial text-sm font-medium text-[#f7f4eb] whitespace-nowrap">
                     {hotspot.titulo}
                   </span>
@@ -890,17 +1252,33 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
 
             <div className="hidden sm:block">
               <p className="text-[11px] uppercase tracking-widest text-[#c8a642]">
-                {recorrido.localidad} · {recorrido.coordenadasGeo}
-                {recorrido.camaraModelo ? ` · ${recorrido.camaraModelo}` : ''}
-                {recorrido.grabadoraAudio ? ` · ${recorrido.grabadoraAudio}` : ''}
+                {localidadEdit} · {coordenadasEdit}
+                {camaraEdit ? ` · ${camaraEdit}` : ''}
+                {grabadoraEdit ? ` · ${grabadoraEdit}` : ''}
               </p>
               <h1 className="font-editorial text-2xl font-semibold text-[#f7f4eb] leading-tight">
-                {recorrido.titulo}
+                {tituloEdit}
               </h1>
             </div>
           </div>
 
-          <div className="pointer-events-auto flex items-center gap-3">
+          <div className="pointer-events-auto flex items-center gap-2.5">
+            {adminAutenticado && (
+              <button
+                type="button"
+                onClick={() => setEditorAbierto((prev) => !prev)}
+                aria-expanded={editorAbierto}
+                className={`inline-flex items-center gap-1.5 border px-3 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  editorAbierto
+                    ? 'border-[#c8a642] bg-[#c8a642] text-[#0c1914]'
+                    : 'border-[#c8a642]/55 bg-[#1b362d]/90 text-[#f7f4eb] hover:border-[#c8a642]'
+                }`}
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                <span>{editorAbierto ? 'Cerrar editor 360°' : 'Editar escena 360°'}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setGiroSuave((prev) => !prev)}
@@ -930,7 +1308,7 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
                 className="inline-flex items-center gap-1.5 border border-[#c8a642] bg-[#1b362d]/95 px-3 py-2 text-xs font-medium text-[#f7f4eb] transition-colors hover:bg-[#c8a642] hover:text-[#0c1914] whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <BookOpen className="h-3.5 w-3.5 text-[#c8a642]" />
-                <span>Bitácora I+D y Manuales</span>
+                <span className="hidden lg:inline">Bitácora I+D</span>
               </button>
             )}
 
@@ -942,6 +1320,449 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
             </div>
           </div>
         </header>
+      )}
+
+      {/* Panel lateral interactivo de Edición 360° */}
+      {adminAutenticado && editorAbierto && !modoContemplacion && (
+        <aside
+          aria-label="Editor interactivo de recorrido 360 grados"
+          className="fixed left-5 top-20 z-30 flex max-h-[calc(100vh-8.5rem)] w-[min(390px,calc(100vw-2.5rem))] flex-col border border-[#c8a642]/55 bg-[#0c1914]/96 text-xs text-[#f7f4eb] shadow-2xl"
+        >
+          <div className="flex items-center justify-between border-b border-[#f7f4eb]/12 px-4 py-3">
+            <div>
+              <p className="text-[10px] uppercase tracking-widest text-[#c8a642]">
+                Estudio de Escena 360°
+              </p>
+              <h2 className="font-editorial text-xl font-semibold text-[#f7f4eb] leading-tight">
+                Edición Completa del Recorrido
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => setEditorAbierto(false)}
+              aria-label="Cerrar editor 360°"
+              className="p-1 text-[#8ba89c] hover:text-[#f7f4eb] cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-3 border-b border-[#f7f4eb]/12 bg-[#1b362d]/45">
+            {(
+              [
+                { id: 'hotspots', label: `Hotspots (${hotspotsEdit.length})` },
+                { id: 'escena', label: 'Escena / Metadatos' },
+                { id: 'medios', label: 'Medios 360°' },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTabEditor(t.id)}
+                className={`px-2 py-2 text-[11px] font-medium transition-colors cursor-pointer ${
+                  tabEditor === t.id
+                    ? 'border-b-2 border-[#c8a642] bg-[#1b362d]/80 text-[#feca57]'
+                    : 'text-[#8ba89c] hover:text-[#f7f4eb]'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          {mensajeGuardado && (
+            <div className="border-b border-[#c8a642]/35 bg-[#1b362d]/85 px-4 py-2 text-[11px] text-[#feca57]">
+              {mensajeGuardado}
+            </div>
+          )}
+
+          <div className="flex-1 overflow-y-auto p-4 space-y-4">
+            {tabEditor === 'hotspots' && (
+              <>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setModoColocarHotspot((v) => !v)}
+                    className={`inline-flex items-center justify-center gap-1.5 border px-2.5 py-2 text-[11px] font-medium transition-colors cursor-pointer ${
+                      modoColocarHotspot
+                        ? 'border-[#feca57] bg-[#c8a642] text-[#0c1914]'
+                        : 'border-[#c8a642]/55 bg-[#1b362d]/70 text-[#f7f4eb] hover:border-[#c8a642]'
+                    }`}
+                  >
+                    <Crosshair className="h-3.5 w-3.5" />
+                    <span>{modoColocarHotspot ? 'Haz clic en escena…' : 'Clic en panorama'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleAgregarHotspotEnVistaActual}
+                    className="inline-flex items-center justify-center gap-1.5 border border-[#f7f4eb]/20 bg-[#1b362d]/70 px-2.5 py-2 text-[11px] font-medium text-[#f7f4eb] hover:border-[#c8a642] cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5 text-[#c8a642]" />
+                    <span>En vista actual</span>
+                  </button>
+                </div>
+
+                {hotspotsEdit.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="text-[10px] uppercase tracking-widest text-[#8ba89c]">
+                      Puntos de Observación
+                    </p>
+                    <div className="max-h-32 overflow-y-auto space-y-1 pr-1">
+                      {hotspotsEdit.map((hs) => {
+                        const sel = hotspotEditandoId === hs.id;
+                        return (
+                          <div
+                            key={hs.id}
+                            className={`flex items-center justify-between gap-2 border px-2.5 py-1.5 ${
+                              sel
+                                ? 'border-[#c8a642] bg-[#1b362d]/85'
+                                : 'border-[#f7f4eb]/12 bg-[#1b362d]/30'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setHotspotEditandoId(hs.id);
+                                setHotspotActivo(hs);
+                              }}
+                              className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
+                            >
+                              {renderHotspotIcon(hs.icono)}
+                              <span className="truncate font-medium text-[#f7f4eb]">{hs.titulo}</span>
+                              <span className="ml-auto shrink-0 font-mono text-[10px] text-[#8ba89c] tabular-nums">
+                                {hs.azimutGrados}°/{hs.elevacionGrados}°
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleEliminarHotspot(hs.id)}
+                              aria-label={`Eliminar ${hs.titulo}`}
+                              className="p-1 text-[#fca5a5]/75 hover:text-[#fca5a5] cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {hotspotEnEdicion ? (
+                  <div className="space-y-2.5 border-t border-[#f7f4eb]/12 pt-3">
+                    <p className="text-[10px] uppercase tracking-widest text-[#c8a642]">
+                      Editar Hotspot Seleccionado
+                    </p>
+                    <div>
+                      <label className="block text-[10px] text-[#8ba89c] mb-1">Título</label>
+                      <input
+                        type="text"
+                        value={hotspotEnEdicion.titulo}
+                        onChange={(e) =>
+                          handleActualizarHotspot(hotspotEnEdicion.id, { titulo: e.target.value })
+                        }
+                        className="w-full border border-[#f7f4eb]/20 bg-[#1b362d]/75 px-2.5 py-1.5 text-xs text-[#f7f4eb] focus:border-[#c8a642] focus:outline-none"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] text-[#8ba89c] mb-1">Subtítulo</label>
+                        <input
+                          type="text"
+                          value={hotspotEnEdicion.subtitulo}
+                          onChange={(e) =>
+                            handleActualizarHotspot(hotspotEnEdicion.id, { subtitulo: e.target.value })
+                          }
+                          className="w-full border border-[#f7f4eb]/20 bg-[#1b362d]/75 px-2.5 py-1.5 text-xs text-[#f7f4eb] focus:border-[#c8a642] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-[#8ba89c] mb-1">Categoría</label>
+                        <select
+                          value={hotspotEnEdicion.icono ?? 'fauna'}
+                          onChange={(e) =>
+                            handleActualizarHotspot(hotspotEnEdicion.id, {
+                              icono: e.target.value as HotspotRecorrido['icono'],
+                            })
+                          }
+                          className="w-full border border-[#f7f4eb]/20 bg-[#1b362d] px-2 py-1.5 text-xs text-[#f7f4eb] focus:border-[#c8a642] focus:outline-none"
+                        >
+                          <option value="fauna">Fauna / Aves</option>
+                          <option value="flora">Flora / Bosque</option>
+                          <option value="agua">Agua / Humedal</option>
+                          <option value="geologia">Geología / Paisaje</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 border border-[#f7f4eb]/12 bg-[#1b362d]/40 p-2">
+                      <div>
+                        <div className="flex justify-between text-[10px] text-[#8ba89c]">
+                          <span>Azimut</span>
+                          <span className="font-mono text-[#feca57]">
+                            {hotspotEnEdicion.azimutGrados}°
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-180}
+                          max={180}
+                          step={1}
+                          value={hotspotEnEdicion.azimutGrados}
+                          onChange={(e) =>
+                            handleActualizarHotspot(hotspotEnEdicion.id, {
+                              azimutGrados: Number(e.target.value),
+                            })
+                          }
+                          className="w-full accent-[#c8a642] cursor-pointer"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-[10px] text-[#8ba89c]">
+                          <span>Elevación</span>
+                          <span className="font-mono text-[#feca57]">
+                            {hotspotEnEdicion.elevacionGrados}°
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-85}
+                          max={85}
+                          step={1}
+                          value={hotspotEnEdicion.elevacionGrados}
+                          onChange={(e) =>
+                            handleActualizarHotspot(hotspotEnEdicion.id, {
+                              elevacionGrados: Number(e.target.value),
+                            })
+                          }
+                          className="w-full accent-[#c8a642] cursor-pointer"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] text-[#8ba89c] mb-1">
+                        Especies o rasgos (separados por coma)
+                      </label>
+                      <input
+                        type="text"
+                        value={(hotspotEnEdicion.especiesDestacadas ?? []).join(', ')}
+                        onChange={(e) =>
+                          handleActualizarHotspot(hotspotEnEdicion.id, {
+                            especiesDestacadas: e.target.value
+                              .split(',')
+                              .map((s) => s.trim())
+                              .filter(Boolean),
+                          })
+                        }
+                        placeholder="Ej. Chercán (Troglodytes aedon), Tenca"
+                        className="w-full border border-[#f7f4eb]/20 bg-[#1b362d]/75 px-2.5 py-1.5 text-xs text-[#f7f4eb] focus:border-[#c8a642] focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] text-[#8ba89c] mb-1">Descripción</label>
+                      <textarea
+                        rows={2}
+                        value={hotspotEnEdicion.descripcion}
+                        onChange={(e) =>
+                          handleActualizarHotspot(hotspotEnEdicion.id, {
+                            descripcion: e.target.value,
+                          })
+                        }
+                        className="w-full border border-[#f7f4eb]/20 bg-[#1b362d]/75 px-2.5 py-1.5 text-xs text-[#f7f4eb] focus:border-[#c8a642] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <p className="border border-[#f7f4eb]/12 bg-[#1b362d]/30 p-3 text-[11px] text-[#8ba89c]">
+                    Aún no hay puntos de observación. Pulsa «Clic en panorama» o «En vista actual»
+                    para crear uno.
+                  </p>
+                )}
+              </>
+            )}
+
+            {tabEditor === 'escena' && (
+              <div className="space-y-2.5">
+                <div>
+                  <label className="block text-[10px] text-[#8ba89c] mb-1">Título de la escena</label>
+                  <input
+                    type="text"
+                    value={tituloEdit}
+                    onChange={(e) => setTituloEdit(e.target.value)}
+                    className="w-full border border-[#f7f4eb]/20 bg-[#1b362d]/75 px-2.5 py-1.5 text-xs text-[#f7f4eb] focus:border-[#c8a642] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-[#8ba89c] mb-1">Subtítulo</label>
+                  <input
+                    type="text"
+                    value={subtituloEdit}
+                    onChange={(e) => setSubtituloEdit(e.target.value)}
+                    className="w-full border border-[#f7f4eb]/20 bg-[#1b362d]/75 px-2.5 py-1.5 text-xs text-[#f7f4eb] focus:border-[#c8a642] focus:outline-none"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] text-[#8ba89c] mb-1">Localidad</label>
+                    <input
+                      type="text"
+                      value={localidadEdit}
+                      onChange={(e) => setLocalidadEdit(e.target.value)}
+                      className="w-full border border-[#f7f4eb]/20 bg-[#1b362d]/75 px-2.5 py-1.5 text-xs text-[#f7f4eb] focus:border-[#c8a642] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-[#8ba89c] mb-1">Coordenadas</label>
+                    <input
+                      type="text"
+                      value={coordenadasEdit}
+                      onChange={(e) => setCoordenadasEdit(e.target.value)}
+                      className="w-full border border-[#f7f4eb]/20 bg-[#1b362d]/75 px-2.5 py-1.5 text-xs text-[#f7f4eb] focus:border-[#c8a642] focus:outline-none"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[10px] text-[#8ba89c] mb-1">Ecosistema</label>
+                  <input
+                    type="text"
+                    value={ecosistemaEdit}
+                    onChange={(e) => setEcosistemaEdit(e.target.value)}
+                    className="w-full border border-[#f7f4eb]/20 bg-[#1b362d]/75 px-2.5 py-1.5 text-xs text-[#f7f4eb] focus:border-[#c8a642] focus:outline-none"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] text-[#8ba89c] mb-1">Cámara / Rig 360°</label>
+                    <input
+                      type="text"
+                      value={camaraEdit}
+                      onChange={(e) => setCamaraEdit(e.target.value)}
+                      placeholder="Insta360 X4…"
+                      className="w-full border border-[#f7f4eb]/20 bg-[#1b362d]/75 px-2.5 py-1.5 text-xs text-[#f7f4eb] focus:border-[#c8a642] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-[#8ba89c] mb-1">Grabadora de audio</label>
+                    <input
+                      type="text"
+                      value={grabadoraEdit}
+                      onChange={(e) => setGrabadoraEdit(e.target.value)}
+                      placeholder="Zoom H3-VR…"
+                      className="w-full border border-[#f7f4eb]/20 bg-[#1b362d]/75 px-2.5 py-1.5 text-xs text-[#f7f4eb] focus:border-[#c8a642] focus:outline-none"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[10px] text-[#8ba89c] mb-1">Descripción</label>
+                  <textarea
+                    rows={3}
+                    value={descripcionEdit}
+                    onChange={(e) => setDescripcionEdit(e.target.value)}
+                    className="w-full border border-[#f7f4eb]/20 bg-[#1b362d]/75 px-2.5 py-1.5 text-xs text-[#f7f4eb] focus:border-[#c8a642] focus:outline-none"
+                  />
+                </div>
+                <p className="text-[11px] text-[#8ba89c]">
+                  Horizonte inicial guardado al confirmar:{' '}
+                  <span className="font-mono text-[#feca57]">
+                    {yawCalibrado > 0 ? `+${yawCalibrado}°` : `${yawCalibrado}°`}
+                  </span>
+                </p>
+              </div>
+            )}
+
+            {tabEditor === 'medios' && (
+              <div className="space-y-3">
+                <p className="text-[11px] leading-relaxed text-[#8ba89c]">
+                  Puedes sustituir la fotografía/video equirectangular 360°, el audio ambiental o la
+                  constelación sonora 3D de esta escena antes de guardar.
+                </p>
+
+                <input
+                  ref={panoramaSwapInputRef}
+                  type="file"
+                  accept=".jpg,.jpeg,.png,.webp,.mp4,.webm,.mov,image/*,video/*"
+                  className="hidden"
+                  onChange={(e) => handleSwapPanoramaFile(e.target.files?.[0] || null)}
+                />
+                <button
+                  type="button"
+                  onClick={() => panoramaSwapInputRef.current?.click()}
+                  className="w-full border border-dashed border-[#c8a642]/45 bg-[#1b362d]/50 px-3 py-2.5 text-left hover:border-[#c8a642] cursor-pointer"
+                >
+                  <span className="flex items-center gap-2 font-medium text-[#f7f4eb]">
+                    <ImageIcon className="h-4 w-4 text-[#c8a642]" />
+                    <span>
+                      {panoramaFileSwap
+                        ? panoramaFileSwap.name
+                        : 'Reemplazar Panorama 360° (foto o video)'}
+                    </span>
+                  </span>
+                </button>
+
+                <input
+                  ref={audioSwapInputRef}
+                  type="file"
+                  accept=".wav,.mp3,.ogg,.webm,audio/*"
+                  className="hidden"
+                  onChange={(e) => handleSwapAudioFile(e.target.files?.[0] || null)}
+                />
+                <button
+                  type="button"
+                  onClick={() => audioSwapInputRef.current?.click()}
+                  className="w-full border border-dashed border-[#f7f4eb]/25 bg-[#1b362d]/40 px-3 py-2.5 text-left hover:border-[#c8a642] cursor-pointer"
+                >
+                  <span className="flex items-center gap-2 font-medium text-[#f7f4eb]">
+                    <FileAudio className="h-4 w-4 text-[#c8a642]" />
+                    <span>
+                      {audioFileSwap ? audioFileSwap.name : 'Reemplazar Audio ambiental'}
+                    </span>
+                  </span>
+                </button>
+
+                <input
+                  ref={pasajeSwapInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  onChange={(e) => void handleSwapPasajeJson(e.target.files?.[0] || null)}
+                />
+                <button
+                  type="button"
+                  onClick={() => pasajeSwapInputRef.current?.click()}
+                  className="w-full border border-dashed border-[#f7f4eb]/25 bg-[#1b362d]/40 px-3 py-2.5 text-left hover:border-[#c8a642] cursor-pointer"
+                >
+                  <span className="flex items-center gap-2 font-medium text-[#f7f4eb]">
+                    <FileJson className="h-4 w-4 text-[#c8a642]" />
+                    <span>
+                      {pasajeFileSwap
+                        ? pasajeFileSwap.name
+                        : 'Cargar / actualizar Constelación pasaje.json'}
+                    </span>
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {adminAutenticado && onGuardarEdicionRecorrido && (
+            <div className="border-t border-[#f7f4eb]/12 bg-[#1b362d]/45 p-3">
+              <button
+                type="button"
+                disabled={guardandoEdicion}
+                onClick={() => void handleGuardarEscena()}
+                className="inline-flex w-full items-center justify-center gap-2 border border-[#c8a642] bg-[#c8a642] px-3 py-2 text-xs font-medium text-[#0c1914] hover:bg-[#d8b85b] disabled:opacity-50 cursor-pointer"
+              >
+                <Save className="h-3.5 w-3.5" />
+                <span>
+                  {guardandoEdicion ? 'Guardando escena 360°…' : 'Guardar Recorrido 360°'}
+                </span>
+              </button>
+            </div>
+          )}
+        </aside>
       )}
 
       {/* Botón discreto para salir de Modo Contemplación */}
@@ -1005,7 +1826,6 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
       {!modoContemplacion && (
         <footer className="fixed inset-x-0 bottom-0 z-20 border-t border-[#f7f4eb]/12 bg-[#0c1914]/94 px-5 py-3.5">
           <div className="mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-4">
-            {/* Reproducción del audio ambiental */}
             <div className="flex flex-1 min-w-[260px] items-center gap-3">
               <button
                 type="button"
@@ -1045,7 +1865,6 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
               </div>
             </div>
 
-            {/* Calibración de Horizonte (Yaw) + Toggle Constelación Sonora 3D + Estela */}
             <div className="flex flex-wrap items-center gap-3">
               <div className="flex items-center gap-2 border border-[#f7f4eb]/15 bg-[#1b362d]/55 px-3 py-1.5 text-[11px]">
                 <span className="text-[#8ba89c] whitespace-nowrap">Horizonte (Yaw)</span>
@@ -1074,7 +1893,7 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
                 )}
               </div>
 
-              {constelacionActiva && recorrido.pasaje && (
+              {constelacionActiva && pasajeEdit && (
                 <>
                   <button
                     type="button"
@@ -1108,7 +1927,7 @@ export const Recorrido360Viewer: React.FC<Recorrido360ViewerProps> = ({
 
               <button
                 type="button"
-                disabled={!recorrido.pasaje}
+                disabled={!pasajeEdit}
                 onClick={() => setConstelacionActiva((prev) => !prev)}
                 className={`inline-flex items-center gap-2 border px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer disabled:opacity-45 ${
                   constelacionActiva

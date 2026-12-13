@@ -51,9 +51,15 @@ export const FichaEspecieCard: React.FC<FichaEspecieCardProps> = ({
     setDescripcionCanto(ficha.descripcionCanto);
   }, [ficha]);
 
+  useEffect(() => {
+    if (!adminAutenticado || !editable) {
+      setEditando(false);
+    }
+  }, [adminAutenticado, editable]);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!onGuardarFicha) return;
+    if (!adminAutenticado || !editable || !onGuardarFicha) return;
     const minVal = Math.max(20, Number(minHz) || ficha.rangoHz[0]);
     const maxVal = Math.max(minVal + 50, Number(maxHz) || ficha.rangoHz[1]);
     onGuardarFicha(ficha.nombreComun, {

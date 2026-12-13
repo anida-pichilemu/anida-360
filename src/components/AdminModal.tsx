@@ -9,6 +9,7 @@ import {
   Image as ImageIcon,
   Lock,
   LogOut,
+  Pencil,
   Trash2,
   X,
 } from 'lucide-react';
@@ -19,6 +20,8 @@ import {
 import { procesarPasajeAudio, validarPasajeJSON } from '../audio/pipeline';
 import { TERRITORIOS_SECANO } from '../data/territorios';
 import {
+  actualizarPasajeCloudflare,
+  actualizarRecorridoCloudflare,
   configurarClaveAdmin,
   eliminarPasajeCloudflare,
   eliminarRecorridoCloudflare,
@@ -54,6 +57,8 @@ interface AdminModalProps {
   pasajesD1: TerritorioSecano[];
   recorridosD1: RecorridoCloudflare[];
   borradorInicial: BorradorPublicacionBoveda | null;
+  edicionPasajeInicial?: TerritorioSecano | null;
+  edicionRecorridoInicial?: RecorridoCloudflare | null;
   modoInicial?: 'pasaje' | 'recorrido';
   onCerrar: () => void;
   onAutenticado: (sesion: SesionAdmin) => void;
@@ -151,6 +156,8 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   pasajesD1,
   recorridosD1,
   borradorInicial,
+  edicionPasajeInicial = null,
+  edicionRecorridoInicial = null,
   modoInicial = 'pasaje',
   onCerrar,
   onAutenticado,
@@ -194,6 +201,9 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   const [recAudioFile, setRecAudioFile] = useState<File | null>(null);
   const [recJsonFile, setRecJsonFile] = useState<File | null>(null);
 
+  const [editandoPasaje, setEditandoPasaje] = useState<TerritorioSecano | null>(null);
+  const [editandoRecorrido, setEditandoRecorrido] = useState<RecorridoCloudflare | null>(null);
+
   const [publicando, setPublicando] = useState(false);
   const [progresoTexto, setProgresoTexto] = useState<string | null>(null);
   const [mensajeOk, setMensajeOk] = useState<string | null>(null);
@@ -204,6 +214,61 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   const recPanoramaInputRef = useRef<HTMLInputElement>(null);
   const recAudioInputRef = useRef<HTMLInputElement>(null);
   const recJsonInputRef = useRef<HTMLInputElement>(null);
+
+  const cargarEdicionPasaje = (item: TerritorioSecano) => {
+    setEditandoRecorrido(null);
+    setEditandoPasaje(item);
+    setUsarBorradorBoveda(false);
+    setTitulo(item.titulo);
+    setLocalidad(item.localidad);
+    setDescripcion(item.descripcion);
+    setModoEspectralPub(item.modoEspectral === 'ultrasonico' ? 'ultrasonico' : 'audible');
+    setArchivoAudio(null);
+    setErrorMsg(null);
+    setMensajeOk(null);
+    setTab('publicar');
+  };
+
+  const cargarEdicionRecorrido = (rec: RecorridoCloudflare) => {
+    setEditandoPasaje(null);
+    setEditandoRecorrido(rec);
+    setRecTitulo(rec.titulo);
+    setRecLocalidad(rec.localidad);
+    setRecSubtitulo(rec.subtitulo || '');
+    setRecEcosistema(rec.ecosistema || 'Litoral y quebradas costeras');
+    setRecCoordenadas(rec.coordenadasGeo || '34°23′S 72°00′W');
+    setRecDescripcion(rec.descripcion || '');
+    setRecCamaraModelo(rec.camaraModelo || '');
+    setRecGrabadoraAudio(rec.grabadoraAudio || '');
+    setRecYawInicial(rec.yawInicial ?? 0);
+    setRecHotspotsJson(
+      rec.hotspots && rec.hotspots.length > 0 ? JSON.stringify(rec.hotspots, null, 2) : '[]',
+    );
+    setRecPanoramaFile(null);
+    setRecAudioFile(null);
+    setRecJsonFile(null);
+    setErrorMsg(null);
+    setMensajeOk(null);
+    setTab('publicar-recorrido');
+  };
+
+  const cancelarEdicion = () => {
+    setEditandoPasaje(null);
+    setEditandoRecorrido(null);
+    setTitulo('');
+    setDescripcion('');
+    setArchivoAudio(null);
+    setRecTitulo('');
+    setRecSubtitulo('');
+    setRecDescripcion('');
+    setRecCamaraModelo('');
+    setRecGrabadoraAudio('');
+    setRecYawInicial(0);
+    setRecHotspotsJson('');
+    setRecPanoramaFile(null);
+    setRecAudioFile(null);
+    setRecJsonFile(null);
+  };
 
   useEffect(() => {
     if (!abierto) return;
@@ -218,7 +283,17 @@ export const AdminModal: React.FC<AdminModalProps> = ({
 
   useEffect(() => {
     if (!abierto) return;
+    if (edicionPasajeInicial) {
+      cargarEdicionPasaje(edicionPasajeInicial);
+      return;
+    }
+    if (edicionRecorridoInicial) {
+      cargarEdicionRecorrido(edicionRecorridoInicial);
+      return;
+    }
     if (borradorInicial) {
+      setEditandoPasaje(null);
+      setEditandoRecorrido(null);
       setTab('publicar');
       setUsarBorradorBoveda(true);
       setTitulo(borradorInicial.pasaje.titulo);
@@ -229,11 +304,13 @@ export const AdminModal: React.FC<AdminModalProps> = ({
       );
       setArchivoAudio(null);
     } else {
+      setEditandoPasaje(null);
+      setEditandoRecorrido(null);
       setUsarBorradorBoveda(false);
       setModoEspectralPub('audible');
       setTab(modoInicial === 'recorrido' ? 'publicar-recorrido' : 'publicar');
     }
-  }, [abierto, borradorInicial, modoInicial]);
+  }, [abierto, borradorInicial, edicionPasajeInicial, edicionRecorridoInicial, modoInicial]);
 
   if (!abierto) return null;
 
@@ -334,23 +411,25 @@ export const AdminModal: React.FC<AdminModalProps> = ({
       return;
     }
 
-    if (!usarBorradorBoveda && !archivoAudio) {
+    if (!editandoPasaje && !usarBorradorBoveda && !archivoAudio) {
       setErrorMsg('Selecciona un archivo de audio (.wav, .mp3 o .ogg).');
       return;
     }
 
     setPublicando(true);
     try {
-      let pasajeListo: PasajeJSON;
-      let audioBlob: Blob;
-      let ext: 'wav' | 'mp3' | 'ogg' | 'webm';
+      let pasajeListo: PasajeJSON | undefined;
+      let audioBlob: Blob | null = null;
+      let ext: 'wav' | 'mp3' | 'ogg' | 'webm' = 'wav';
 
       if (usarBorradorBoveda && borradorInicial) {
         pasajeListo = borradorInicial.pasaje;
-        setProgresoTexto('Codificando audio limpio desde la Bóveda 360°…');
-        const preparado = await prepararAudioParaR2(borradorInicial.audioBuffer, null);
-        audioBlob = preparado.blob;
-        ext = preparado.ext;
+        if (borradorInicial.audioBuffer) {
+          setProgresoTexto('Codificando audio limpio desde la Bóveda 360°…');
+          const preparado = await prepararAudioParaR2(borradorInicial.audioBuffer, null);
+          audioBlob = preparado.blob;
+          ext = preparado.ext;
+        }
       } else if (archivoAudio) {
         setProgresoTexto('Analizando micro-ventanas acústicas en el navegador…');
         const rawBuf = await archivoAudio.arrayBuffer();
@@ -360,7 +439,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
         const esUltra = modoEspectralPub === 'ultrasonico';
         let decodedBuf: AudioBuffer | null = null;
         pasajeListo = await procesarPasajeAudio(rawBuf, {
-          id: `${esUltra ? 'ultra' : 'pub'}-${Date.now()}`,
+          id: editandoPasaje?.id || `${esUltra ? 'ultra' : 'pub'}-${Date.now()}`,
           titulo: tituloFinal,
           localidad: localidadFinal,
           descripcion: descFinal || `Registro de campo en ${localidadFinal}.`,
@@ -375,7 +454,36 @@ export const AdminModal: React.FC<AdminModalProps> = ({
         const preparado = await prepararAudioParaR2(decodedBuf, archivoAudio);
         audioBlob = preparado.blob;
         ext = preparado.ext;
-      } else {
+      }
+
+      if (editandoPasaje) {
+        const tipoRegistroEdit: TipoRegistroPasaje =
+          editandoPasaje.tipoRegistro === 'especie' ? 'especie' : 'pasaje';
+
+        const resUpdate = await actualizarPasajeCloudflare({
+          token: sesion.token,
+          id: editandoPasaje.id,
+          titulo: tituloFinal,
+          localidad: localidadFinal,
+          descripcion: descFinal || editandoPasaje.descripcion,
+          pasaje: pasajeListo,
+          audioBlob,
+          audioExtension: ext,
+          tipoRegistro: tipoRegistroEdit,
+          especieNombre: editandoPasaje.especieNombre || '',
+          especieCientifica: editandoPasaje.especieCientifica || '',
+          fichaEspecie: editandoPasaje.fichaEspecie,
+          onProgress: (msg) => setProgresoTexto(msg),
+        });
+
+        await onCatalogoActualizado();
+        setMensajeOk(`Registro «${resUpdate.id}» actualizado correctamente en R2 y D1.`);
+        cancelarEdicion();
+        setUsarBorradorBoveda(false);
+        return;
+      }
+
+      if (!pasajeListo || !audioBlob) {
         throw new Error('No hay fuente de audio seleccionada.');
       }
 
@@ -426,7 +534,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
       setUsarBorradorBoveda(false);
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'No se pudo publicar el pasaje en Cloudflare.',
+        err instanceof Error ? err.message : 'No se pudo guardar el pasaje en Cloudflare.',
       );
     } finally {
       setPublicando(false);
@@ -447,8 +555,12 @@ export const AdminModal: React.FC<AdminModalProps> = ({
       return;
     }
 
-    if (!recTitulo.trim() || !recLocalidad.trim() || !recPanoramaFile) {
-      setErrorMsg('Completa título, localidad y selecciona la imagen o video 360° equirectangular.');
+    if (!recTitulo.trim() || !recLocalidad.trim() || (!editandoRecorrido && !recPanoramaFile)) {
+      setErrorMsg(
+        editandoRecorrido
+          ? 'Completa el título y la localidad del recorrido 360°.'
+          : 'Completa título, localidad y selecciona la imagen o video 360° equirectangular.',
+      );
       return;
     }
 
@@ -468,6 +580,39 @@ export const AdminModal: React.FC<AdminModalProps> = ({
         setProgresoTexto('Validando constelación sonora pasaje.json…');
         const txt = await recJsonFile.text();
         pasajeJson = validarPasajeJSON(JSON.parse(txt));
+      }
+
+      if (editandoRecorrido) {
+        const resUpdate = await actualizarRecorridoCloudflare({
+          token: sesion.token,
+          id: editandoRecorrido.id,
+          titulo: recTitulo.trim(),
+          localidad: recLocalidad.trim(),
+          subtitulo:
+            recSubtitulo.trim() || `Inmersión territorial en ${recLocalidad.trim()}`,
+          ecosistema: recEcosistema.trim() || 'Secano Costero',
+          coordenadasGeo: recCoordenadas.trim() || '34°24′S 72°00′W',
+          descripcion:
+            recDescripcion.trim() ||
+            `Recorrido visual 360° y paisaje sonoro registrado en ${recLocalidad.trim()}.`,
+          camaraModelo: recCamaraModelo.trim(),
+          grabadoraAudio: recGrabadoraAudio.trim(),
+          yawInicial: recYawInicial,
+          hotspotsJson: hotspotsSerializados,
+          panoramaFile: recPanoramaFile,
+          audioFile: recAudioFile,
+          pasajeJson,
+          onProgress: (msg) => setProgresoTexto(msg),
+        });
+
+        await onCatalogoActualizado();
+        setMensajeOk(`Recorrido 360° «${resUpdate.id}» actualizado en R2 y D1.`);
+        cancelarEdicion();
+        return;
+      }
+
+      if (!recPanoramaFile) {
+        throw new Error('Selecciona el panorama equirectangular 360°.');
       }
 
       const resultado = await publicarRecorridoCloudflare({
@@ -492,19 +637,10 @@ export const AdminModal: React.FC<AdminModalProps> = ({
 
       await onCatalogoActualizado();
       setMensajeOk(`Recorrido 360° publicado en R2 y D1 (${resultado.id}).`);
-      setRecTitulo('');
-      setRecSubtitulo('');
-      setRecDescripcion('');
-      setRecCamaraModelo('');
-      setRecGrabadoraAudio('');
-      setRecYawInicial(0);
-      setRecHotspotsJson('');
-      setRecPanoramaFile(null);
-      setRecAudioFile(null);
-      setRecJsonFile(null);
+      cancelarEdicion();
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'No se pudo publicar el recorrido 360° en Cloudflare.',
+        err instanceof Error ? err.message : 'No se pudo guardar el recorrido 360° en Cloudflare.',
       );
     } finally {
       setPublicando(false);
@@ -735,7 +871,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                         : 'text-[#1b362d]/75 hover:text-[#1b362d]'
                     }`}
                   >
-                    Publicar Pasaje
+                    {editandoPasaje ? 'Editar Pasaje' : 'Publicar Pasaje'}
                   </button>
                   <button
                     type="button"
@@ -746,7 +882,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                         : 'text-[#1b362d]/75 hover:text-[#1b362d]'
                     }`}
                   >
-                    Publicar Recorrido 360°
+                    {editandoRecorrido ? 'Editar Recorrido 360°' : 'Publicar Recorrido 360°'}
                   </button>
                   <button
                     type="button"
@@ -793,6 +929,26 @@ export const AdminModal: React.FC<AdminModalProps> = ({
 
               {tab === 'publicar' ? (
                 <form onSubmit={handlePublicar} className="space-y-4">
+                  {editandoPasaje && (
+                    <div className="flex items-center justify-between gap-3 border border-[#c8a642]/60 bg-[#fbf9f3] px-4 py-3 text-xs">
+                      <div>
+                        <p className="font-medium text-[#1b362d]">
+                          Editando registro D1: {editandoPasaje.titulo}
+                        </p>
+                        <p className="text-[#1b362d]/70">
+                          ID: {editandoPasaje.id} · Solo reemplaza el audio si deseas subir una pista nueva.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={cancelarEdicion}
+                        className="border border-[#1b362d]/25 px-2.5 py-1 text-[11px] text-[#1b362d] hover:border-[#1b362d] cursor-pointer shrink-0"
+                      >
+                        Cancelar edición
+                      </button>
+                    </div>
+                  )}
+
                   {borradorInicial && (
                     <div className="flex items-center justify-between gap-3 border border-[#c8a642]/50 bg-[#fbf9f3] px-4 py-3 text-xs">
                       <div>
@@ -920,9 +1076,11 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                           <FileAudio className="h-4 w-4 text-[#c8a642]" />
                           {archivoAudio
                             ? archivoAudio.name
-                            : modoEspectralPub === 'ultrasonico'
-                              ? 'Seleccionar WAV ultrasónico nativo (96 / 192 kHz)'
-                              : 'Seleccionar archivo de audio (.wav, .mp3, .ogg)'}
+                            : editandoPasaje
+                              ? 'Conservar audio actual en R2 o seleccionar nuevo (.wav, .mp3, .ogg)'
+                              : modoEspectralPub === 'ultrasonico'
+                                ? 'Seleccionar WAV ultrasónico nativo (96 / 192 kHz)'
+                                : 'Seleccionar archivo de audio (.wav, .mp3, .ogg)'}
                         </span>
                       </button>
                     </div>
@@ -939,12 +1097,37 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                       className="inline-flex items-center gap-2 rounded-sm bg-[#1b362d] px-5 py-2.5 text-xs font-medium text-[#f7f4eb] transition-colors hover:bg-[#13261f] disabled:opacity-45 cursor-pointer"
                     >
                       <CloudUpload className="h-4 w-4 text-[#c8a642]" />
-                      <span>{publicando ? 'Publicando…' : 'Guardar pasaje en R2 + D1'}</span>
+                      <span>
+                        {publicando
+                          ? 'Guardando…'
+                          : editandoPasaje
+                            ? 'Actualizar pasaje en R2 + D1'
+                            : 'Guardar pasaje en R2 + D1'}
+                      </span>
                     </button>
                   </div>
                 </form>
               ) : tab === 'publicar-recorrido' ? (
                 <form onSubmit={handlePublicarRecorrido} className="space-y-4">
+                  {editandoRecorrido && (
+                    <div className="flex items-center justify-between gap-3 border border-[#c8a642]/60 bg-[#fbf9f3] px-4 py-3 text-xs">
+                      <div>
+                        <p className="font-medium text-[#1b362d]">
+                          Editando recorrido 360° D1: {editandoRecorrido.titulo}
+                        </p>
+                        <p className="text-[#1b362d]/70">
+                          ID: {editandoRecorrido.id} · Puedes editar hotspots, yaw, metadatos o reemplazar medios.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={cancelarEdicion}
+                        className="border border-[#1b362d]/25 px-2.5 py-1 text-[11px] text-[#1b362d] hover:border-[#1b362d] cursor-pointer shrink-0"
+                      >
+                        Cancelar edición
+                      </button>
+                    </div>
+                  )}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label className="block text-xs font-medium text-[#1b362d]/80 mb-1.5">
@@ -1134,7 +1317,9 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                         <ImageIcon className="h-4 w-4 text-[#c8a642]" />
                         {recPanoramaFile
                           ? recPanoramaFile.name
-                          : '1. Panorama 360° equirectangular (.jpg, .png, .webp, .mp4, .webm, .mov) *'}
+                          : editandoRecorrido
+                            ? 'Conservar panorama actual en R2 o reemplazar (.jpg, .png, .webp, .mp4, .webm, .mov)'
+                            : '1. Panorama 360° equirectangular (.jpg, .png, .webp, .mp4, .webm, .mov) *'}
                       </span>
                     </button>
 
@@ -1154,7 +1339,9 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                         <FileAudio className="h-4 w-4 text-[#c8a642]" />
                         {recAudioFile
                           ? recAudioFile.name
-                          : '2. Audio ambiental sincronizado (opcional)'}
+                          : editandoRecorrido
+                            ? 'Conservar audio actual en R2 o seleccionar nuevo (opcional)'
+                            : '2. Audio ambiental sincronizado (opcional)'}
                       </span>
                     </button>
 
@@ -1174,7 +1361,9 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                         <FileJson className="h-4 w-4 text-[#c8a642]" />
                         {recJsonFile
                           ? recJsonFile.name
-                          : '3. Constelación sonora pasaje.json (opcional)'}
+                          : editandoRecorrido
+                            ? 'Conservar constelación actual o reemplazar pasaje.json (opcional)'
+                            : '3. Constelación sonora pasaje.json (opcional)'}
                       </span>
                     </button>
                   </div>
@@ -1190,7 +1379,13 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                       className="inline-flex items-center gap-2 rounded-sm bg-[#1b362d] px-5 py-2.5 text-xs font-medium text-[#f7f4eb] transition-colors hover:bg-[#13261f] disabled:opacity-45 cursor-pointer"
                     >
                       <Compass className="h-4 w-4 text-[#c8a642]" />
-                      <span>{publicando ? 'Publicando…' : 'Guardar Recorrido 360° en R2 + D1'}</span>
+                      <span>
+                        {publicando
+                          ? 'Guardando…'
+                          : editandoRecorrido
+                            ? 'Actualizar Recorrido 360° en R2 + D1'
+                            : 'Guardar Recorrido 360° en R2 + D1'}
+                      </span>
                     </button>
                   </div>
                 </form>
@@ -1232,6 +1427,14 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                                 className="border border-[#1b362d]/25 px-3 py-1 text-xs text-[#1b362d] hover:border-[#1b362d] cursor-pointer"
                               >
                                 Abrir
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => cargarEdicionPasaje(item)}
+                                className="inline-flex items-center gap-1 border border-[#c8a642]/50 px-2.5 py-1 text-xs text-[#1b362d] hover:border-[#1b362d] cursor-pointer"
+                              >
+                                <Pencil className="h-3.5 w-3.5 text-[#9a7b24]" />
+                                <span>Editar</span>
                               </button>
                               <button
                                 type="button"
@@ -1286,6 +1489,14 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                                 className="border border-[#1b362d]/25 px-3 py-1 text-xs text-[#1b362d] hover:border-[#1b362d] cursor-pointer"
                               >
                                 Explorar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => cargarEdicionRecorrido(rec)}
+                                className="inline-flex items-center gap-1 border border-[#c8a642]/50 px-2.5 py-1 text-xs text-[#1b362d] hover:border-[#1b362d] cursor-pointer"
+                              >
+                                <Pencil className="h-3.5 w-3.5 text-[#9a7b24]" />
+                                <span>Editar</span>
                               </button>
                               <button
                                 type="button"

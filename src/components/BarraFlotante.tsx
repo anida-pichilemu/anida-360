@@ -9,6 +9,7 @@ import {
   Gauge,
   Pause,
   Play,
+  Save,
   SlidersHorizontal,
 } from 'lucide-react';
 import type { FormatoAudioExport } from '../audio/audioExporter';
@@ -49,6 +50,8 @@ interface BarraFlotanteProps {
   onExportarMatematicaCSV: () => void;
   onToggleContemplacion: () => void;
   adminAutenticado?: boolean;
+  onGuardarEdicion?: () => void;
+  guardandoEdicion?: boolean;
   onPublicarR2?: () => void;
 }
 
@@ -92,6 +95,8 @@ export const BarraFlotante: React.FC<BarraFlotanteProps> = ({
   onExportarMatematicaCSV,
   onToggleContemplacion,
   adminAutenticado = false,
+  onGuardarEdicion,
+  guardandoEdicion = false,
   onPublicarR2,
 }) => {
   const esEstudio = perfilVista === 'estudio';
@@ -362,6 +367,18 @@ export const BarraFlotante: React.FC<BarraFlotanteProps> = ({
               >
                 <FileSpreadsheet className="h-3.5 w-3.5 text-[#c8a642]" />
                 <span>CSV Matemática</span>
+              </button>
+            )}
+
+            {adminAutenticado && onGuardarEdicion && (
+              <button
+                type="button"
+                disabled={guardandoEdicion}
+                onClick={onGuardarEdicion}
+                className="inline-flex items-center gap-1.5 border border-[#c8a642]/70 bg-[#1b362d] px-3 py-1.5 text-xs font-medium text-[#feca57] transition-colors duration-150 hover:border-[#c8a642] hover:bg-[#c8a642] hover:text-[#0c1914] disabled:opacity-55 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Save className="h-3.5 w-3.5" />
+                <span>{guardandoEdicion ? 'Guardando…' : 'Guardar cambios'}</span>
               </button>
             )}
 

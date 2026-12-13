@@ -7,12 +7,19 @@ import {
   FileJson,
   Image as ImageIcon,
   MapPin,
+  Pencil,
   Radio,
+  RotateCcw,
   SlidersHorizontal,
   Sparkles,
   Upload,
 } from 'lucide-react';
 import { ESTACIONES_RECORRIDO_360, type EstacionRecorrido360 } from '../data/recorridosData';
+import {
+  aplicarEdicionesEstaciones,
+  leerEdicionesPaisajesLocales,
+  leerEdicionesRecorridosLocales,
+} from '../services/localEditsStore';
 import type {
   ModoEspectral,
   ProgresoProcesamiento,
@@ -48,6 +55,10 @@ interface PortadaCatalogoProps {
   onAbrirDemoUltrasonica: () => void;
   onAbrirEstacionRecorrido: (estacion: EstacionRecorrido360) => void;
   onAbrirRecorridoCloudflare: (recorrido: RecorridoCloudflare) => void;
+  onEditarTerritorio?: (territorio: TerritorioSecano) => void;
+  onEditarEstacionRecorrido?: (estacion: EstacionRecorrido360) => void;
+  onEditarRecorridoCloudflare?: (recorrido: RecorridoCloudflare) => void;
+  onRestablecerEdicionLocal?: (tipo: 'paisaje' | 'recorrido', id: string) => void;
   onAbrirRecorridoLocal: (opciones: {
     titulo: string;
     localidad: string;
@@ -75,6 +86,10 @@ export const PortadaCatalogo: React.FC<PortadaCatalogoProps> = ({
   onAbrirDemoUltrasonica,
   onAbrirEstacionRecorrido,
   onAbrirRecorridoCloudflare,
+  onEditarTerritorio,
+  onEditarEstacionRecorrido,
+  onEditarRecorridoCloudflare,
+  onRestablecerEdicionLocal,
   onAbrirRecorridoLocal,
   adminAutenticado = false,
   onAbrirAdmin,
@@ -112,6 +127,9 @@ export const PortadaCatalogo: React.FC<PortadaCatalogoProps> = ({
     if (filtroCatalogo === 'todos') return true;
     return (t.tipoRegistro ?? 'pasaje') === filtroCatalogo;
   });
+  const edicionesPaisajes = leerEdicionesPaisajesLocales();
+  const edicionesRecorridos = leerEdicionesRecorridosLocales();
+  const estacionesCuradas = aplicarEdicionesEstaciones(ESTACIONES_RECORRIDO_360);
 
   const audioInputRef = useRef<HTMLInputElement>(null);
   const onnxInputRef = useRef<HTMLInputElement>(null);
@@ -476,19 +494,48 @@ export const PortadaCatalogo: React.FC<PortadaCatalogoProps> = ({
                           </div>
                         </div>
 
-                        <div className="mt-6 flex items-center justify-between pt-3 border-t border-[#1b362d]/10">
-                          <span className="text-xs text-[#1b362d]/55">
-                            {t.audioR2Key ? 'Archivo D1 / R2' : 'Síntesis territorial'}
-                          </span>
-                          <button
-                            type="button"
-                            disabled={estaOcupado}
-                            onClick={() => onSeleccionarTerritorio(t, 'paisajes')}
-                            className="inline-flex items-center gap-1.5 text-sm font-medium text-[#1b362d] hover:text-[#9a7b24] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
-                          >
-                            <span>Contemplar bóveda</span>
-                            <ArrowUpRight className="h-4 w-4 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
-                          </button>
+                        <div className="mt-6 flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#1b362d]/10">
+                          <div className="flex items-center gap-2 text-xs text-[#1b362d]/55">
+                            <span>
+                              {t.audioR2Key ? 'Archivo D1 / R2' : 'Síntesis territorial'}
+                            </span>
+                            {adminAutenticado &&
+                              !t.audioR2Key &&
+                              edicionesPaisajes[t.id] &&
+                              onRestablecerEdicionLocal && (
+                                <button
+                                  type="button"
+                                  onClick={() => onRestablecerEdicionLocal('paisaje', t.id)}
+                                  title="Restablecer valores originales"
+                                  className="inline-flex items-center gap-1 text-[11px] text-[#9a7b24] hover:text-[#1b362d] cursor-pointer"
+                                >
+                                  <RotateCcw className="h-3 w-3" />
+                                  <span>Restablecer</span>
+                                </button>
+                              )}
+                          </div>
+                          <div className="flex items-center gap-3">
+                            {adminAutenticado && onEditarTerritorio && (
+                              <button
+                                type="button"
+                                disabled={estaOcupado}
+                                onClick={() => onEditarTerritorio(t)}
+                                className="inline-flex items-center gap-1 border border-[#1b362d]/20 px-2.5 py-1 text-xs font-medium text-[#1b362d]/80 hover:border-[#c8a642] hover:text-[#1b362d] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                              >
+                                <Pencil className="h-3 w-3 text-[#c8a642]" />
+                                <span>Editar</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={estaOcupado}
+                              onClick={() => onSeleccionarTerritorio(t, 'paisajes')}
+                              className="inline-flex items-center gap-1.5 text-sm font-medium text-[#1b362d] hover:text-[#9a7b24] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                            >
+                              <span>Contemplar bóveda</span>
+                              <ArrowUpRight className="h-4 w-4 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+                            </button>
+                          </div>
                         </div>
                       </article>
                     );
@@ -1024,18 +1071,30 @@ export const PortadaCatalogo: React.FC<PortadaCatalogoProps> = ({
                           </p>
                         )}
                       </div>
-                      <div className="mt-6 flex items-center justify-between pt-3 border-t border-[#1b362d]/10">
+                      <div className="mt-6 flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#1b362d]/10">
                         <span className="text-xs text-[#1b362d]/55">
                           Almacenado en R2{rec.hotspots && rec.hotspots.length > 0 ? ` · ${rec.hotspots.length} hotspots` : ''}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => onAbrirRecorridoCloudflare(rec)}
-                          className="inline-flex items-center gap-1.5 text-sm font-medium text-[#1b362d] hover:text-[#9a7b24] cursor-pointer"
-                        >
-                          <span>Entrar en escena 360°</span>
-                          <ArrowUpRight className="h-4 w-4" />
-                        </button>
+                        <div className="flex items-center gap-3">
+                          {adminAutenticado && onEditarRecorridoCloudflare && (
+                            <button
+                              type="button"
+                              onClick={() => onEditarRecorridoCloudflare(rec)}
+                              className="inline-flex items-center gap-1 border border-[#1b362d]/20 px-2.5 py-1 text-xs font-medium text-[#1b362d]/80 hover:border-[#c8a642] hover:text-[#1b362d] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              <Pencil className="h-3 w-3 text-[#c8a642]" />
+                              <span>Editar</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onAbrirRecorridoCloudflare(rec)}
+                            className="inline-flex items-center gap-1.5 text-sm font-medium text-[#1b362d] hover:text-[#9a7b24] cursor-pointer"
+                          >
+                            <span>Entrar en escena 360°</span>
+                            <ArrowUpRight className="h-4 w-4" />
+                          </button>
+                        </div>
                       </div>
                     </article>
                   ))}
@@ -1049,7 +1108,7 @@ export const PortadaCatalogo: React.FC<PortadaCatalogoProps> = ({
                 Estaciones Territoriales con Hotspots Bioacústicos
               </p>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                {ESTACIONES_RECORRIDO_360.map((est) => (
+                {estacionesCuradas.map((est) => (
                   <article
                     key={est.id}
                     className="group flex flex-col justify-between border border-[#1b362d]/15 bg-[#fbf9f3] p-6 transition-colors hover:border-[#c8a642]"
@@ -1076,17 +1135,45 @@ export const PortadaCatalogo: React.FC<PortadaCatalogoProps> = ({
                       </p>
                     </div>
 
-                    <div className="mt-6 flex items-center justify-between pt-3 border-t border-[#1b362d]/10">
-                      <span className="text-xs text-[#1b362d]/55">{est.ecosistema}</span>
-                      <button
-                        type="button"
-                        disabled={estaOcupado}
-                        onClick={() => onAbrirEstacionRecorrido(est)}
-                        className="inline-flex items-center gap-1.5 text-sm font-medium text-[#1b362d] hover:text-[#9a7b24] transition-colors cursor-pointer disabled:opacity-50"
-                      >
-                        <span>Explorar entorno 360°</span>
-                        <ArrowUpRight className="h-4 w-4" />
-                      </button>
+                    <div className="mt-6 flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#1b362d]/10">
+                      <div className="flex items-center gap-2 text-xs text-[#1b362d]/55">
+                        <span>{est.ecosistema}</span>
+                        {adminAutenticado &&
+                          edicionesRecorridos[est.id] &&
+                          onRestablecerEdicionLocal && (
+                            <button
+                              type="button"
+                              onClick={() => onRestablecerEdicionLocal('recorrido', est.id)}
+                              title="Restablecer estación original"
+                              className="inline-flex items-center gap-1 text-[11px] text-[#9a7b24] hover:text-[#1b362d] cursor-pointer"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              <span>Restablecer</span>
+                            </button>
+                          )}
+                      </div>
+                      <div className="flex items-center gap-3">
+                        {adminAutenticado && onEditarEstacionRecorrido && (
+                          <button
+                            type="button"
+                            disabled={estaOcupado}
+                            onClick={() => onEditarEstacionRecorrido(est)}
+                            className="inline-flex items-center gap-1 border border-[#1b362d]/20 px-2.5 py-1 text-xs font-medium text-[#1b362d]/80 hover:border-[#c8a642] hover:text-[#1b362d] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                          >
+                            <Pencil className="h-3 w-3 text-[#c8a642]" />
+                            <span>Editar</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={estaOcupado}
+                          onClick={() => onAbrirEstacionRecorrido(est)}
+                          className="inline-flex items-center gap-1.5 text-sm font-medium text-[#1b362d] hover:text-[#9a7b24] transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          <span>Explorar entorno 360°</span>
+                          <ArrowUpRight className="h-4 w-4" />
+                        </button>
+                      </div>
                     </div>
                   </article>
                 ))}

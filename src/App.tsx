@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  codificarAudioBufferMp3,
+  codificarAudioBufferWav,
+} from './audio/audioExporter';
+import {
   generarAudioTerritorioWav,
   generarAudioUltrasonicoDemoWav,
   TERRITORIO_ULTRASONICO_DEMO,
@@ -10,10 +14,24 @@ import type { PerfilVistaBoveda } from './components/BarraFlotante';
 import { BitacoraIDModal } from './components/BitacoraIDModal';
 import { Boveda360 } from './components/Boveda360';
 import { PortadaCatalogo } from './components/PortadaCatalogo';
-import { Recorrido360Viewer, type RecorridoVisualData } from './components/Recorrido360Viewer';
+import {
+  Recorrido360Viewer,
+  type ArchivosEdicionRecorrido,
+  type RecorridoVisualData,
+} from './components/Recorrido360Viewer';
 import type { EstacionRecorrido360 } from './data/recorridosData';
 import { TERRITORIOS_SECANO } from './data/territorios';
 import {
+  eliminarEdicionPaisajeLocal,
+  eliminarEdicionRecorridoLocal,
+  guardarEdicionPaisajeLocal,
+  guardarEdicionRecorridoLocal,
+  obtenerEdicionPaisajeLocal,
+  obtenerEdicionRecorridoLocal,
+} from './services/localEditsStore';
+import {
+  actualizarPasajeCloudflare,
+  actualizarRecorridoCloudflare,
   cargarCatalogoTerritorial,
   cargarRecorridosCloudflare,
   type SesionAdmin,
@@ -29,6 +47,8 @@ import type {
   TipoRegistroPasaje,
 } from './types/bioacustica';
 
+const MAX_WORKER_BODY_BYTES = 23 * 1024 * 1024;
+
 export default function App() {
   const [seccionActiva, setSeccionActiva] = useState<SeccionApp>('paisajes');
 
@@ -36,13 +56,16 @@ export default function App() {
   const [pasajesD1, setPasajesD1] = useState<TerritorioSecano[]>([]);
   const [recorridosD1, setRecorridosD1] = useState<RecorridoCloudflare[]>([]);
   const [fuenteCatalogo, setFuenteCatalogo] = useState<'d1' | 'local'>('local');
+  const [, setVersionLocal] = useState(0);
 
   const [pasajeActivo, setPasajeActivo] = useState<PasajeJSON | null>(null);
   const [perfilBoveda, setPerfilBoveda] = useState<PerfilVistaBoveda>('paisajes');
+  const [abrirEditorBoveda, setAbrirEditorBoveda] = useState(false);
   const [audioUrlActivo, setAudioUrlActivo] = useState<string | null>(null);
   const [audioBufferActivo, setAudioBufferActivo] = useState<AudioBuffer | null>(null);
 
   const [recorridoActivo, setRecorridoActivo] = useState<RecorridoVisualData | null>(null);
+  const [abrirEditorRecorrido, setAbrirEditorRecorrido] = useState(false);
 
   const [transicionando, setTransicionando] = useState(false);
   const [procesando, setProcesando] = useState<ProgresoProcesamiento | null>(null);
@@ -54,6 +77,9 @@ export default function App() {
   const [adminModoInicial, setAdminModoInicial] = useState<'pasaje' | 'recorrido'>('pasaje');
   const [borradorPublicacion, setBorradorPublicacion] =
     useState<BorradorPublicacionBoveda | null>(null);
+  const [edicionAdminPasaje, setEdicionAdminPasaje] = useState<TerritorioSecano | null>(null);
+  const [edicionAdminRecorrido, setEdicionAdminRecorrido] =
+    useState<RecorridoCloudflare | null>(null);
 
   const objectUrlsRef = useRef<string[]>([]);
 
@@ -98,6 +124,8 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
         e.preventDefault();
         setBorradorPublicacion(null);
+        setEdicionAdminPasaje(null);
+        setEdicionAdminRecorrido(null);
         setAdminModoInicial('pasaje');
         setAdminModalAbierto((prev) => !prev);
       }
@@ -115,11 +143,14 @@ export default function App() {
       urlAudio: string | null,
       bufferAudio: AudioBuffer | null = null,
       perfil: PerfilVistaBoveda = 'paisajes',
+      abrirEditor = false,
     ) => {
       setTransicionando(true);
       window.setTimeout(() => {
         setRecorridoActivo(null);
+        setAbrirEditorRecorrido(false);
         setPerfilBoveda(perfil);
+        setAbrirEditorBoveda(Boolean(sesionAdminVigente) && abrirEditor);
         setPasajeActivo(pasaje);
         setAudioUrlActivo(urlAudio);
         setAudioBufferActivo(bufferAudio);
@@ -127,23 +158,32 @@ export default function App() {
         setTransicionando(false);
       }, 240);
     },
-    [],
+    [sesionAdminVigente],
   );
 
-  const entrarEnRecorrido = useCallback((recorrido: RecorridoVisualData) => {
-    setTransicionando(true);
-    window.setTimeout(() => {
-      setPasajeActivo(null);
-      setAudioUrlActivo(null);
-      setAudioBufferActivo(null);
-      setRecorridoActivo(recorrido);
-      setProcesando(null);
-      setTransicionando(false);
-    }, 240);
-  }, []);
+  const entrarEnRecorrido = useCallback(
+    (recorrido: RecorridoVisualData, abrirEditor = false) => {
+      setTransicionando(true);
+      window.setTimeout(() => {
+        setPasajeActivo(null);
+        setAbrirEditorBoveda(false);
+        setAudioUrlActivo(null);
+        setAudioBufferActivo(null);
+        setAbrirEditorRecorrido(Boolean(sesionAdminVigente) && abrirEditor);
+        setRecorridoActivo(recorrido);
+        setProcesando(null);
+        setTransicionando(false);
+      }, 240);
+    },
+    [sesionAdminVigente],
+  );
 
   const abrirTerritorio = useCallback(
-    async (territorio: TerritorioSecano, perfil: 'paisajes' | 'estudio' = 'paisajes') => {
+    async (
+      territorio: TerritorioSecano,
+      perfil: 'paisajes' | 'estudio' = 'paisajes',
+      abrirEditor = false,
+    ) => {
       setErrorMensaje(null);
       try {
         if (territorio.jsonR2Key && territorio.audioR2Key) {
@@ -156,9 +196,12 @@ export default function App() {
           if (resJson.ok) {
             const rawJson = await resJson.json();
             const validado = validarPasajeJSON(rawJson);
+            validado.titulo = territorio.titulo || validado.titulo;
+            validado.localidad = territorio.localidad || validado.localidad;
+            validado.descripcion = territorio.descripcion || validado.descripcion;
             if (territorio.tipoRegistro === 'especie') {
               validado.tipoRegistro = 'especie';
-              validado.especiePrincipal = validado.especiePrincipal ?? territorio.fichaEspecie;
+              validado.especiePrincipal = territorio.fichaEspecie ?? validado.especiePrincipal;
             }
             const audioEndpoint = `/api/media/${encodeURIComponent(territorio.audioR2Key)}`;
             let decodedBuffer: AudioBuffer | null = null;
@@ -183,10 +226,12 @@ export default function App() {
               territorio.modoEspectral === 'ultrasonico'
                 ? 'ultrasonico'
                 : perfil;
-            entrarEnBoveda(validado, audioEndpoint, decodedBuffer, perfilFinal);
+            entrarEnBoveda(validado, audioEndpoint, decodedBuffer, perfilFinal, abrirEditor);
             return;
           }
         }
+
+        const edLocal = obtenerEdicionPaisajeLocal(territorio.id);
 
         setProcesando({
           etapa: 'decodificando',
@@ -197,21 +242,44 @@ export default function App() {
         await new Promise((r) => setTimeout(r, 20));
         const { audioBuffer, objectUrl, eventosProgramados } = generarAudioTerritorioWav(territorio);
 
-        const pasaje = await procesarPasajeAudio(audioBuffer, {
-          id: territorio.id,
-          titulo: territorio.titulo,
-          localidad: territorio.localidad,
-          descripcion: territorio.descripcion,
-          especiesReferencia: territorio.especies,
-          eventosProgramados,
-          onProgress: (estado) => setProcesando(estado),
-        });
+        let pasaje: PasajeJSON;
+        if (edLocal?.pasaje) {
+          pasaje = {
+            ...edLocal.pasaje,
+            titulo: territorio.titulo,
+            localidad: territorio.localidad,
+            descripcion: territorio.descripcion,
+          };
+        } else {
+          pasaje = await procesarPasajeAudio(audioBuffer, {
+            id: territorio.id,
+            titulo: territorio.titulo,
+            localidad: territorio.localidad,
+            descripcion: territorio.descripcion,
+            especiesReferencia: territorio.especies,
+            eventosProgramados,
+            modoEspectral: territorio.modoEspectral,
+            onProgress: (estado) => setProcesando(estado),
+          });
+          if (edLocal?.territorio) {
+            pasaje = {
+              ...pasaje,
+              titulo: edLocal.territorio.titulo,
+              localidad: edLocal.territorio.localidad,
+              descripcion: edLocal.territorio.descripcion,
+              modoEspectral: edLocal.territorio.modoEspectral ?? pasaje.modoEspectral,
+              especiePrincipal: edLocal.territorio.fichaEspecie ?? pasaje.especiePrincipal,
+            };
+          }
+        }
 
         liberarUrlsPrevias();
         registrarObjectUrl(objectUrl);
         const perfilFinal: PerfilVistaBoveda =
-          territorio.modoEspectral === 'ultrasonico' ? 'ultrasonico' : perfil;
-        entrarEnBoveda(pasaje, objectUrl, audioBuffer, perfilFinal);
+          pasaje.modoEspectral === 'ultrasonico' || territorio.modoEspectral === 'ultrasonico'
+            ? 'ultrasonico'
+            : perfil;
+        entrarEnBoveda(pasaje, objectUrl, audioBuffer, perfilFinal, abrirEditor);
       } catch (err) {
         setProcesando(null);
         setErrorMensaje(
@@ -278,7 +346,7 @@ export default function App() {
 
         liberarUrlsPrevias();
         const url = registrarObjectUrl(URL.createObjectURL(audioFile));
-        entrarEnBoveda(pasaje, url, decodedAudioBuffer, perfilDestino);
+        entrarEnBoveda(pasaje, url, decodedAudioBuffer, perfilDestino, false);
       } catch (err) {
         setProcesando(null);
         setErrorMensaje(
@@ -310,7 +378,7 @@ export default function App() {
         }
         const perfilFinal: PerfilVistaBoveda =
           pasaje.modoEspectral === 'ultrasonico' ? 'ultrasonico' : perfilDestino;
-        entrarEnBoveda(pasaje, url, null, perfilFinal);
+        entrarEnBoveda(pasaje, url, null, perfilFinal, false);
       } catch (err) {
         setErrorMensaje(
           err instanceof Error
@@ -351,7 +419,7 @@ export default function App() {
 
       liberarUrlsPrevias();
       registrarObjectUrl(objectUrl);
-      entrarEnBoveda(pasaje, objectUrl, decodedBuf, 'ultrasonico');
+      entrarEnBoveda(pasaje, objectUrl, decodedBuf, 'ultrasonico', false);
     } catch (err) {
       setProcesando(null);
       setErrorMensaje(
@@ -363,50 +431,61 @@ export default function App() {
   }, [entrarEnBoveda]);
 
   const abrirEstacionRecorrido = useCallback(
-    async (estacion: EstacionRecorrido360) => {
+    async (estacion: EstacionRecorrido360, abrirEditor = false) => {
       setErrorMensaje(null);
       try {
+        const edLocal = obtenerEdicionRecorridoLocal(estacion.id);
+        const localidadFinal = edLocal?.localidad || estacion.localidad;
+
         setProcesando({
           etapa: 'decodificando',
           progreso: 0.12,
-          detalle: `Preparando entorno 360° y sonido territorial de ${estacion.localidad}…`,
+          detalle: `Preparando entorno 360° y sonido territorial de ${localidadFinal}…`,
         });
         await new Promise((r) => setTimeout(r, 20));
 
         const territorioMatch =
           territorios.find((t) =>
-            t.localidad.toLowerCase().includes(estacion.localidad.toLowerCase()),
+            t.localidad.toLowerCase().includes(localidadFinal.toLowerCase()),
           ) || TERRITORIOS_SECANO[0];
 
         const { audioBuffer, objectUrl, eventosProgramados } =
           generarAudioTerritorioWav(territorioMatch);
-        const pasaje = await procesarPasajeAudio(audioBuffer, {
-          id: estacion.id,
-          titulo: estacion.titulo,
-          localidad: estacion.localidad,
-          descripcion: estacion.descripcion,
-          especiesReferencia: territorioMatch.especies,
-          eventosProgramados,
-          onProgress: (estado) => setProcesando(estado),
-        });
+        const pasaje = edLocal?.pasaje
+          ? edLocal.pasaje
+          : await procesarPasajeAudio(audioBuffer, {
+              id: estacion.id,
+              titulo: edLocal?.titulo || estacion.titulo,
+              localidad: localidadFinal,
+              descripcion: edLocal?.descripcion ?? estacion.descripcion,
+              especiesReferencia: territorioMatch.especies,
+              eventosProgramados,
+              onProgress: (estado) => setProcesando(estado),
+            });
 
         liberarUrlsPrevias();
         registrarObjectUrl(objectUrl);
-        entrarEnRecorrido({
-          id: estacion.id,
-          titulo: estacion.titulo,
-          subtitulo: estacion.subtitulo,
-          localidad: estacion.localidad,
-          ecosistema: estacion.ecosistema,
-          coordenadasGeo: estacion.coordenadasGeo,
-          descripcion: estacion.descripcion,
-          panoramaUrl: null,
-          panoramaTipo: 'sintetico',
-          panoramaColores: estacion.panoramaColores,
-          hotspots: estacion.hotspots,
-          audioUrl: objectUrl,
-          pasaje,
-        });
+        entrarEnRecorrido(
+          {
+            id: estacion.id,
+            titulo: edLocal?.titulo || estacion.titulo,
+            subtitulo: edLocal?.subtitulo ?? estacion.subtitulo,
+            localidad: localidadFinal,
+            ecosistema: edLocal?.ecosistema || estacion.ecosistema,
+            coordenadasGeo: edLocal?.coordenadasGeo || estacion.coordenadasGeo,
+            descripcion: edLocal?.descripcion ?? estacion.descripcion,
+            camaraModelo: edLocal?.camaraModelo ?? estacion.camaraModelo,
+            grabadoraAudio: edLocal?.grabadoraAudio ?? estacion.grabadoraAudio,
+            yawInicial: edLocal?.yawInicial ?? estacion.yawInicial ?? 0,
+            panoramaUrl: null,
+            panoramaTipo: 'sintetico',
+            panoramaColores: estacion.panoramaColores,
+            hotspots: edLocal?.hotspots ?? estacion.hotspots,
+            audioUrl: objectUrl,
+            pasaje,
+          },
+          abrirEditor,
+        );
       } catch (err) {
         setProcesando(null);
         setErrorMensaje(
@@ -420,17 +499,18 @@ export default function App() {
   );
 
   const abrirRecorridoCloudflare = useCallback(
-    async (rec: RecorridoCloudflare) => {
+    async (rec: RecorridoCloudflare, abrirEditor = false) => {
       setErrorMensaje(null);
       try {
+        const edLocal = obtenerEdicionRecorridoLocal(rec.id);
         setProcesando({
           etapa: 'decodificando',
           progreso: 0.3,
-          detalle: `Descargando escena 360° de ${rec.localidad} desde R2…`,
+          detalle: `Descargando escena 360° de ${edLocal?.localidad || rec.localidad} desde R2…`,
         });
 
-        let pasaje: PasajeJSON | null = null;
-        if (rec.jsonR2Key) {
+        let pasaje: PasajeJSON | null = edLocal?.pasaje ?? null;
+        if (!pasaje && rec.jsonR2Key) {
           const resJson = await fetch(`/api/media/${encodeURIComponent(rec.jsonR2Key)}`);
           if (resJson.ok) {
             pasaje = validarPasajeJSON(await resJson.json());
@@ -438,23 +518,26 @@ export default function App() {
         }
 
         liberarUrlsPrevias();
-        entrarEnRecorrido({
-          id: rec.id,
-          titulo: rec.titulo,
-          subtitulo: rec.subtitulo,
-          localidad: rec.localidad,
-          ecosistema: rec.ecosistema,
-          coordenadasGeo: rec.coordenadasGeo,
-          descripcion: rec.descripcion,
-          camaraModelo: rec.camaraModelo,
-          grabadoraAudio: rec.grabadoraAudio,
-          yawInicial: rec.yawInicial ?? 0,
-          panoramaUrl: `/api/media/${encodeURIComponent(rec.panoramaR2Key)}`,
-          panoramaTipo: rec.panoramaTipo,
-          hotspots: rec.hotspots ?? [],
-          audioUrl: rec.audioR2Key ? `/api/media/${encodeURIComponent(rec.audioR2Key)}` : null,
-          pasaje,
-        });
+        entrarEnRecorrido(
+          {
+            id: rec.id,
+            titulo: edLocal?.titulo || rec.titulo,
+            subtitulo: edLocal?.subtitulo ?? rec.subtitulo,
+            localidad: edLocal?.localidad || rec.localidad,
+            ecosistema: edLocal?.ecosistema || rec.ecosistema,
+            coordenadasGeo: edLocal?.coordenadasGeo || rec.coordenadasGeo,
+            descripcion: edLocal?.descripcion ?? rec.descripcion,
+            camaraModelo: edLocal?.camaraModelo ?? rec.camaraModelo,
+            grabadoraAudio: edLocal?.grabadoraAudio ?? rec.grabadoraAudio,
+            yawInicial: edLocal?.yawInicial ?? rec.yawInicial ?? 0,
+            panoramaUrl: `/api/media/${encodeURIComponent(rec.panoramaR2Key)}`,
+            panoramaTipo: rec.panoramaTipo,
+            hotspots: edLocal?.hotspots ?? rec.hotspots ?? [],
+            audioUrl: rec.audioR2Key ? `/api/media/${encodeURIComponent(rec.audioR2Key)}` : null,
+            pasaje,
+          },
+          abrirEditor,
+        );
       } catch (err) {
         setProcesando(null);
         setErrorMensaje(
@@ -499,21 +582,24 @@ export default function App() {
           ext === 'mov' ||
           panoramaFile.type.startsWith('video/');
 
-        entrarEnRecorrido({
-          id: `rec-local-${Date.now()}`,
-          titulo,
-          subtitulo: `Escena equirectangular 360° en ${localidad}`,
-          localidad,
-          ecosistema: 'Carga local en navegador',
-          coordenadasGeo: 'Secano Costero',
-          descripcion: `Panorama 360° local (${panoramaFile.name}).`,
-          yawInicial,
-          panoramaUrl,
-          panoramaTipo: esVideo ? 'video' : 'imagen',
-          hotspots: [],
-          audioUrl,
-          pasaje,
-        });
+        entrarEnRecorrido(
+          {
+            id: `rec-local-${Date.now()}`,
+            titulo,
+            subtitulo: `Escena equirectangular 360° en ${localidad}`,
+            localidad,
+            ecosistema: 'Carga local en navegador',
+            coordenadasGeo: 'Secano Costero',
+            descripcion: `Panorama 360° local (${panoramaFile.name}).`,
+            yawInicial,
+            panoramaUrl,
+            panoramaTipo: esVideo ? 'video' : 'imagen',
+            hotspots: [],
+            audioUrl,
+            pasaje,
+          },
+          false,
+        );
       } catch (err) {
         setErrorMensaje(
           err instanceof Error ? err.message : 'No se pudo abrir el panorama 360° local.',
@@ -527,9 +613,11 @@ export default function App() {
     setTransicionando(true);
     window.setTimeout(() => {
       setPasajeActivo(null);
+      setAbrirEditorBoveda(false);
       setAudioUrlActivo(null);
       setAudioBufferActivo(null);
       setRecorridoActivo(null);
+      setAbrirEditorRecorrido(false);
       setTransicionando(false);
     }, 220);
   }, []);
@@ -538,7 +626,11 @@ export default function App() {
     (territorioId: string) => {
       const target = territorios.find((t) => t.id === territorioId);
       if (target) {
-        void abrirTerritorio(target, perfilBoveda === 'estudio' ? 'estudio' : 'paisajes');
+        void abrirTerritorio(
+          target,
+          perfilBoveda === 'estudio' ? 'estudio' : 'paisajes',
+          false,
+        );
       }
     },
     [territorios, abrirTerritorio, perfilBoveda],
@@ -546,6 +638,8 @@ export default function App() {
 
   const handleAbrirAdmin = useCallback((modo: 'pasaje' | 'recorrido' = 'pasaje') => {
     setBorradorPublicacion(null);
+    setEdicionAdminPasaje(null);
+    setEdicionAdminRecorrido(null);
     setAdminModoInicial(modo);
     setAdminModalAbierto(true);
   }, []);
@@ -561,6 +655,8 @@ export default function App() {
         fichaEspecie?: FichaEspecie;
       },
     ) => {
+      setEdicionAdminPasaje(null);
+      setEdicionAdminRecorrido(null);
       setBorradorPublicacion({
         pasaje: pasajeLimpio,
         audioBuffer: bufferLimpio,
@@ -574,6 +670,189 @@ export default function App() {
       setAdminModalAbierto(true);
     },
     [],
+  );
+
+  const handleGuardarEdicionPasaje = useCallback(
+    async (pasajeActualizado: PasajeJSON, bufferLimpio: AudioBuffer | null) => {
+      if (!sesionAdminVigente) {
+        throw new Error('Acceso restringido: inicia sesión como administrador para editar paisajes.');
+      }
+      const esD1 = pasajesD1.some((p) => p.id === pasajeActualizado.id);
+
+      if (esD1 && sesionAdminVigente && sesionAdminVigente.token !== 'local-preview') {
+        const audioModificado = Boolean(
+          bufferLimpio &&
+            ((pasajeActualizado.matematica3D?.puntosSilenciados ?? 0) > 0 ||
+              (pasajeActualizado.matematica3D?.aislamientoPct ?? 0) > 0 ||
+              (pasajeActivo && Math.abs(pasajeActualizado.duracionSeg - pasajeActivo.duracionSeg) > 0.15)),
+        );
+
+        let audioBlob: Blob | null = null;
+        let audioExt: 'wav' | 'mp3' = 'wav';
+        if (audioModificado && bufferLimpio) {
+          const wav = codificarAudioBufferWav(bufferLimpio);
+          if (wav.size <= MAX_WORKER_BODY_BYTES) {
+            audioBlob = wav;
+            audioExt = 'wav';
+          } else {
+            audioBlob = await codificarAudioBufferMp3(bufferLimpio);
+            audioExt = 'mp3';
+          }
+        }
+
+        const ficha = pasajeActualizado.especiePrincipal;
+        await actualizarPasajeCloudflare({
+          token: sesionAdminVigente.token,
+          id: pasajeActualizado.id,
+          titulo: pasajeActualizado.titulo,
+          localidad: pasajeActualizado.localidad,
+          descripcion: pasajeActualizado.descripcion,
+          pasaje: pasajeActualizado,
+          audioBlob,
+          audioExtension: audioExt,
+          tipoRegistro: pasajeActualizado.tipoRegistro === 'especie' ? 'especie' : 'pasaje',
+          especieNombre: ficha?.nombreComun || '',
+          especieCientifica: ficha?.nombreCientifico || '',
+          fichaEspecie: ficha,
+        });
+
+        setPasajeActivo(pasajeActualizado);
+        if (bufferLimpio) setAudioBufferActivo(bufferLimpio);
+        await refrescarCatalogo();
+        return 'Cambios guardados en Cloudflare R2 y D1.';
+      }
+
+      const existente = territorios.find((t) => t.id === pasajeActualizado.id);
+      const ficha = pasajeActualizado.especiePrincipal ?? existente?.fichaEspecie;
+      const actualizado: TerritorioSecano = existente
+        ? {
+            ...existente,
+            titulo: pasajeActualizado.titulo,
+            localidad: pasajeActualizado.localidad,
+            descripcion: pasajeActualizado.descripcion,
+            duracionDemoSeg: Number(pasajeActualizado.duracionSeg.toFixed(1)),
+            modoEspectral: pasajeActualizado.modoEspectral ?? existente.modoEspectral,
+            sampleRate: pasajeActualizado.sampleRate ?? existente.sampleRate,
+            fichaEspecie: ficha,
+            especieNombre: ficha?.nombreComun ?? existente.especieNombre,
+            especieCientifica: ficha?.nombreCientifico ?? existente.especieCientifica,
+          }
+        : {
+            id: pasajeActualizado.id,
+            localidad: pasajeActualizado.localidad,
+            titulo: pasajeActualizado.titulo,
+            ecosistema:
+              pasajeActualizado.tipoRegistro === 'especie'
+                ? ficha?.habitat || `Registro individual · ${pasajeActualizado.localidad}`
+                : 'Edición local en navegador',
+            coordenadasGeo: 'Secano Costero · Chile',
+            descripcion: pasajeActualizado.descripcion,
+            duracionDemoSeg: Number(pasajeActualizado.duracionSeg.toFixed(1)),
+            perfilAcustico: { oleaje: 0.35, viento: 0.35, bosque: 0.5, aves: 0.85 },
+            especies: ficha
+              ? [
+                  {
+                    nombreComun: ficha.nombreComun,
+                    nombreCientifico: ficha.nombreCientifico,
+                    frecuenciaBaseHz: ficha.rangoHz[0],
+                    patron: ficha.patron ?? 'canto',
+                  },
+                ]
+              : [],
+            modoEspectral: pasajeActualizado.modoEspectral ?? 'audible',
+            tipoContenido:
+              pasajeActualizado.modoEspectral === 'ultrasonico' ? 'ultrasonico' : 'paisaje',
+            sampleRate: pasajeActualizado.sampleRate,
+            tipoRegistro: pasajeActualizado.tipoRegistro,
+            especieNombre: ficha?.nombreComun,
+            especieCientifica: ficha?.nombreCientifico,
+            fichaEspecie: ficha,
+          };
+
+      guardarEdicionPaisajeLocal(actualizado, pasajeActualizado);
+      setPasajeActivo(pasajeActualizado);
+      if (bufferLimpio) setAudioBufferActivo(bufferLimpio);
+      await refrescarCatalogo();
+      setVersionLocal((v) => v + 1);
+      return esD1
+        ? 'Cambios guardados localmente (inicia sesión en el Visor Admin conectado a Cloudflare para sincronizar en D1/R2).'
+        : 'Cambios guardados localmente en este navegador.';
+    },
+    [pasajesD1, pasajeActivo, territorios, sesionAdminVigente, refrescarCatalogo],
+  );
+
+  const handleGuardarEdicionRecorrido = useCallback(
+    async (recorridoActualizado: RecorridoVisualData, archivos?: ArchivosEdicionRecorrido) => {
+      if (!sesionAdminVigente) {
+        throw new Error(
+          'Acceso restringido: inicia sesión como administrador para editar recorridos 360°.',
+        );
+      }
+      const esD1 = recorridosD1.some((r) => r.id === recorridoActualizado.id);
+
+      if (esD1 && sesionAdminVigente && sesionAdminVigente.token !== 'local-preview') {
+        await actualizarRecorridoCloudflare({
+          token: sesionAdminVigente.token,
+          id: recorridoActualizado.id,
+          titulo: recorridoActualizado.titulo,
+          localidad: recorridoActualizado.localidad,
+          subtitulo: recorridoActualizado.subtitulo,
+          ecosistema: recorridoActualizado.ecosistema,
+          coordenadasGeo: recorridoActualizado.coordenadasGeo,
+          descripcion: recorridoActualizado.descripcion,
+          camaraModelo: recorridoActualizado.camaraModelo || '',
+          grabadoraAudio: recorridoActualizado.grabadoraAudio || '',
+          yawInicial: recorridoActualizado.yawInicial ?? 0,
+          hotspotsJson: JSON.stringify(recorridoActualizado.hotspots),
+          panoramaFile: archivos?.panoramaFile ?? null,
+          audioFile: archivos?.audioFile ?? null,
+          pasajeJson: recorridoActualizado.pasaje,
+        });
+
+        setRecorridoActivo(recorridoActualizado);
+        await refrescarCatalogo();
+        return 'Recorrido 360° actualizado en Cloudflare R2 y D1.';
+      }
+
+      guardarEdicionRecorridoLocal({
+        id: recorridoActualizado.id,
+        titulo: recorridoActualizado.titulo,
+        subtitulo: recorridoActualizado.subtitulo,
+        localidad: recorridoActualizado.localidad,
+        ecosistema: recorridoActualizado.ecosistema,
+        coordenadasGeo: recorridoActualizado.coordenadasGeo,
+        descripcion: recorridoActualizado.descripcion,
+        camaraModelo: recorridoActualizado.camaraModelo,
+        grabadoraAudio: recorridoActualizado.grabadoraAudio,
+        yawInicial: recorridoActualizado.yawInicial ?? 0,
+        hotspots: recorridoActualizado.hotspots,
+        pasaje: recorridoActualizado.pasaje,
+      });
+
+      setRecorridoActivo(recorridoActualizado);
+      await refrescarCatalogo();
+      setVersionLocal((v) => v + 1);
+
+      if (archivos?.panoramaFile || archivos?.audioFile) {
+        return 'Metadatos y hotspots guardados localmente (en vista previa los nuevos archivos de panorama o audio aplican durante esta sesión; en Cloudflare R2 se guardan de forma permanente).';
+      }
+      return 'Cambios del recorrido 360° guardados localmente en este navegador.';
+    },
+    [recorridosD1, sesionAdminVigente, refrescarCatalogo],
+  );
+
+  const handleRestablecerEdicionLocal = useCallback(
+    async (tipo: 'paisaje' | 'recorrido', id: string) => {
+      if (!sesionAdminVigente) return;
+      if (tipo === 'paisaje') {
+        eliminarEdicionPaisajeLocal(id);
+      } else {
+        eliminarEdicionRecorridoLocal(id);
+      }
+      await refrescarCatalogo();
+      setVersionLocal((v) => v + 1);
+    },
+    [sesionAdminVigente, refrescarCatalogo],
   );
 
   return (
@@ -590,6 +869,10 @@ export default function App() {
         <Recorrido360Viewer
           recorrido={recorridoActivo}
           adminAutenticado={Boolean(sesionAdminVigente)}
+          abrirEditorInicial={Boolean(sesionAdminVigente) && abrirEditorRecorrido}
+          onGuardarEdicionRecorrido={
+            sesionAdminVigente ? handleGuardarEdicionRecorrido : undefined
+          }
           onVolver={volverAlCatalogo}
           onAbrirAdmin={() => handleAbrirAdmin('recorrido')}
           onAbrirBitacora={() => setBitacoraAbierta(true)}
@@ -601,9 +884,13 @@ export default function App() {
           audioUrl={audioUrlActivo}
           audioBuffer={audioBufferActivo}
           territorios={territorios}
+          abrirEditorInicial={Boolean(sesionAdminVigente) && abrirEditorBoveda}
           onVolverCatalogo={volverAlCatalogo}
           onCambiarTerritorio={cambiarTerritorioDesdeBoveda}
           adminAutenticado={Boolean(sesionAdminVigente)}
+          onGuardarEdicionPasaje={
+            sesionAdminVigente ? handleGuardarEdicionPasaje : undefined
+          }
           onAbrirPublicarR2={handleAbrirPublicarDesdeBoveda}
           onAbrirAdmin={() => handleAbrirAdmin('pasaje')}
           onAbrirBitacora={() => setBitacoraAbierta(true)}
@@ -617,12 +904,26 @@ export default function App() {
           fuenteCatalogo={fuenteCatalogo}
           procesando={procesando}
           errorMensaje={errorMensaje}
-          onSeleccionarTerritorio={abrirTerritorio}
+          onSeleccionarTerritorio={(t, perfil) => void abrirTerritorio(t, perfil, false)}
+          onEditarTerritorio={
+            sesionAdminVigente ? (t) => void abrirTerritorio(t, 'estudio', true) : undefined
+          }
           onProcesarAudioLocal={procesarAudioSubido}
           onCargarPreprocesado={cargarPasajePreprocesado}
           onAbrirDemoUltrasonica={abrirDemoUltrasonica}
-          onAbrirEstacionRecorrido={abrirEstacionRecorrido}
-          onAbrirRecorridoCloudflare={abrirRecorridoCloudflare}
+          onAbrirEstacionRecorrido={(est) => void abrirEstacionRecorrido(est, false)}
+          onEditarEstacionRecorrido={
+            sesionAdminVigente ? (est) => void abrirEstacionRecorrido(est, true) : undefined
+          }
+          onAbrirRecorridoCloudflare={(rec) => void abrirRecorridoCloudflare(rec, false)}
+          onEditarRecorridoCloudflare={
+            sesionAdminVigente ? (rec) => void abrirRecorridoCloudflare(rec, true) : undefined
+          }
+          onRestablecerEdicionLocal={
+            sesionAdminVigente
+              ? (tipo, id) => void handleRestablecerEdicionLocal(tipo, id)
+              : undefined
+          }
           onAbrirRecorridoLocal={abrirRecorridoLocal}
           adminAutenticado={Boolean(sesionAdminVigente)}
           onAbrirAdmin={handleAbrirAdmin}
@@ -636,13 +937,23 @@ export default function App() {
         pasajesD1={pasajesD1}
         recorridosD1={recorridosD1}
         borradorInicial={borradorPublicacion}
+        edicionPasajeInicial={edicionAdminPasaje}
+        edicionRecorridoInicial={edicionAdminRecorrido}
         modoInicial={adminModoInicial}
-        onCerrar={() => setAdminModalAbierto(false)}
+        onCerrar={() => {
+          setAdminModalAbierto(false);
+          setEdicionAdminPasaje(null);
+          setEdicionAdminRecorrido(null);
+        }}
         onAutenticado={(nuevaSesion) => setSesionAdmin(nuevaSesion)}
-        onCerrarSesion={() => setSesionAdmin(null)}
+        onCerrarSesion={() => {
+          setSesionAdmin(null);
+          setAbrirEditorBoveda(false);
+          setAbrirEditorRecorrido(false);
+        }}
         onCatalogoActualizado={refrescarCatalogo}
-        onAbrirTerritorio={(t) => abrirTerritorio(t, 'paisajes')}
-        onAbrirRecorrido={abrirRecorridoCloudflare}
+        onAbrirTerritorio={(t) => void abrirTerritorio(t, 'paisajes', false)}
+        onAbrirRecorrido={(rec) => void abrirRecorridoCloudflare(rec, false)}
         onAbrirBitacora={() => {
           setAdminModalAbierto(false);
           setBitacoraAbierta(true);

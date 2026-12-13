@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import {
   ArrowLeft,
   BookOpen,
+  Check,
   ChevronDown,
   ChevronUp,
   CloudUpload,
@@ -17,11 +18,15 @@ import {
   Lasso,
   MousePointerClick,
   Pause,
+  Pencil,
   Play,
   RotateCcw,
+  Save,
+  Scissors,
   SlidersHorizontal,
   Tag,
   Undo2,
+  X,
 } from 'lucide-react';
 import {
   codificarAudioBufferMp3,
@@ -68,6 +73,7 @@ export type ModoLimpieza = 'auto' | 'seleccion' | 'pincel' | 'lazo';
 interface HistorialLimpiezaItem {
   activeMask: boolean[];
   aislamientoPct: number;
+  ventanas?: VentanaAcustica[];
 }
 
 interface Boveda360Props {
@@ -76,9 +82,14 @@ interface Boveda360Props {
   audioUrl: string | null;
   audioBuffer?: AudioBuffer | null;
   territorios: TerritorioSecano[];
+  abrirEditorInicial?: boolean;
   onVolverCatalogo: () => void;
   onCambiarTerritorio: (territorioId: string) => void;
   adminAutenticado?: boolean;
+  onGuardarEdicionPasaje?: (
+    pasajeActualizado: PasajeJSON,
+    bufferLimpio: AudioBuffer | null,
+  ) => Promise<string | void> | string | void;
   onAbrirPublicarR2?: (
     pasajeLimpio: PasajeJSON,
     bufferLimpio: AudioBuffer | null,
@@ -568,19 +579,23 @@ export const Boveda360: React.FC<Boveda360Props> = ({
   audioUrl,
   audioBuffer = null,
   territorios,
+  abrirEditorInicial = false,
   onVolverCatalogo,
   onCambiarTerritorio,
   adminAutenticado = false,
+  onGuardarEdicionPasaje,
   onAbrirPublicarR2,
   onAbrirAdmin,
   onAbrirBitacora,
 }) => {
-  const esUltrasonico =
-    perfilVista === 'ultrasonico' || pasaje.modoEspectral === 'ultrasonico';
+  const [modoEspectralLocal, setModoEspectralLocal] = useState<'audible' | 'ultrasonico'>(() =>
+    perfilVista === 'ultrasonico' || pasaje.modoEspectral === 'ultrasonico'
+      ? 'ultrasonico'
+      : 'audible',
+  );
+  const esUltrasonico = modoEspectralLocal === 'ultrasonico';
   const esEstudio = perfilVista === 'estudio';
-  const modoEspectralActivo: 'audible' | 'ultrasonico' = esUltrasonico
-    ? 'ultrasonico'
-    : 'audible';
+  const modoEspectralActivo: 'audible' | 'ultrasonico' = modoEspectralLocal;
 
   const mountRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -600,6 +615,22 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     anchorAudioTime: 0,
     anchorPerfMs: 0,
   });
+
+  const [tituloEditado, setTituloEditado] = useState(pasaje.titulo);
+  const [localidadEditada, setLocalidadEditada] = useState(pasaje.localidad);
+  const [descripcionEditada, setDescripcionEditada] = useState(pasaje.descripcion);
+  const [editorAbierto, setEditorAbierto] = useState(
+    Boolean(adminAutenticado && abrirEditorInicial),
+  );
+  const [nodoSeleccionadoIdx, setNodoSeleccionadoIdx] = useState<number | null>(null);
+  const [objetivoEdicionNodos, setObjetivoEdicionNodos] = useState<'seleccionado' | 'activos'>('activos');
+  const [capaEditNodos, setCapaEditNodos] = useState<VentanaAcustica['capa']>('aves');
+  const [especieEditComun, setEspecieEditComun] = useState('');
+  const [especieEditCientifica, setEspecieEditCientifica] = useState('');
+  const [trimInicio, setTrimInicio] = useState(0);
+  const [trimFin, setTrimFin] = useState(pasaje.duracionSeg);
+  const [guardandoEdicion, setGuardandoEdicion] = useState(false);
+  const [mensajeGuardado, setMensajeGuardado] = useState<string | null>(null);
 
   const [ventanasPasaje, setVentanasPasaje] = useState<VentanaAcustica[]>(() => pasaje.ventanas);
   const [fichasOverrides, setFichasOverrides] = useState<Record<string, FichaEspecie>>(
@@ -888,6 +919,19 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     estadoRef.current.isolatedIndicesSet = null;
     estadoRef.current.isolatedTimelineMap = [];
     estadoRef.current.hoveredNodeIdx = null;
+    setModoEspectralLocal(
+      perfilVista === 'ultrasonico' || pasaje.modoEspectral === 'ultrasonico'
+        ? 'ultrasonico'
+        : 'audible',
+    );
+    setTituloEditado(pasaje.titulo);
+    setLocalidadEditada(pasaje.localidad);
+    setDescripcionEditada(pasaje.descripcion);
+    setEditorAbierto(Boolean(adminAutenticado && abrirEditorInicial));
+    setNodoSeleccionadoIdx(null);
+    setTrimInicio(0);
+    setTrimFin(pasaje.duracionSeg);
+    setMensajeGuardado(null);
     setVentanasPasaje(pasaje.ventanas);
     setFichasOverrides(pasaje.fichasEspecies ?? {});
     setEspecieAislada(null);
@@ -903,7 +947,15 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     setTiempoActual(0);
     setReproduciendo(false);
     setTooltipNodo(null);
-  }, [pasaje, audioBuffer]);
+  }, [pasaje, audioBuffer, abrirEditorInicial, perfilVista]);
+
+  useEffect(() => {
+    if (!adminAutenticado) {
+      setEditorAbierto(false);
+    } else if (abrirEditorInicial) {
+      setEditorAbierto(true);
+    }
+  }, [adminAutenticado, abrirEditorInicial]);
 
   useEffect(() => {
     return () => {
@@ -2739,7 +2791,15 @@ export const Boveda360: React.FC<Boveda360Props> = ({
   };
 
   const handleToggleNodoIndividual = (idx: number) => {
-    if (idx < 0 || idx >= pasaje.ventanas.length) return;
+    if (idx < 0 || idx >= ventanasPasaje.length) return;
+    setNodoSeleccionadoIdx(idx);
+    const vSel = ventanasPasaje[idx];
+    if (vSel) {
+      setCapaEditNodos(vSel.capa);
+      setEspecieEditComun(vSel.etiqueta ?? '');
+      setEspecieEditCientifica(vSel.especieCientifica ?? '');
+      setObjetivoEdicionNodos('seleccionado');
+    }
     const prevMask = [...activeMask];
     const nextMask = [...activeMask];
     nextMask[idx] = !prevMask[idx];
@@ -2766,6 +2826,10 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     if (undoHistory.length === 0) return;
     const prev = undoHistory[undoHistory.length - 1];
     setUndoHistory((h) => h.slice(0, -1));
+    if (prev.ventanas) {
+      setVentanasPasaje(prev.ventanas);
+      estadoRef.current.needsSpatialRecalc = true;
+    }
     if (prev.aislamientoPct !== aislamientoPct) {
       estadoRef.current.needsSpatialRecalc = true;
     }
@@ -2780,11 +2844,13 @@ export const Boveda360: React.FC<Boveda360Props> = ({
 
   const handleRestaurarTodo = () => {
     if (!hayCambiosLimpieza) return;
-    pushUndoSnapshot({ activeMask: [...activeMask], aislamientoPct });
-    const fullMask = pasaje.ventanas.map(() => true);
+    pushUndoSnapshot({ activeMask: [...activeMask], aislamientoPct, ventanas: [...ventanasPasaje] });
+    const fullMask = ventanasPasaje.map(() => true);
     estadoRef.current.needsSpatialRecalc = true;
     setAislamientoPct(0);
     setActiveMask(fullMask);
+    setTrimInicio(0);
+    setTrimFin(pasaje.duracionSeg);
     setEscucharFiltrado(false);
     if (audioBuffer) {
       spectralBaseBufferRef.current = audioBuffer;
@@ -2794,6 +2860,53 @@ export const Boveda360: React.FC<Boveda360Props> = ({
         void iniciarWebAudioDesde(obtenerTiempoActualExacto(), audioBuffer);
       }
     }
+  };
+
+  const handleAplicarRecorteTemporal = () => {
+    if (!adminAutenticado) return;
+    const ini = THREE.MathUtils.clamp(trimInicio, 0, pasaje.duracionSeg);
+    const fin = THREE.MathUtils.clamp(trimFin, Math.min(pasaje.duracionSeg, ini + 0.2), pasaje.duracionSeg);
+    pushUndoSnapshot({ activeMask: [...activeMask], aislamientoPct });
+    const nextMask = ventanasPasaje.map((v, i) =>
+      activeMask[i] !== false && v.tCentro >= ini && v.tCentro <= fin,
+    );
+    estadoRef.current.needsSpatialRecalc = true;
+    setActiveMask(nextMask);
+    if (audioBuffer) {
+      setEscucharFiltrado(true);
+    }
+    setMensajeGuardado(`Recorte temporal aplicado (${ini.toFixed(1)}s – ${fin.toFixed(1)}s).`);
+  };
+
+  const handleAplicarEdicionNodos = () => {
+    if (!adminAutenticado) return;
+    pushUndoSnapshot({
+      activeMask: [...activeMask],
+      aislamientoPct,
+      ventanas: ventanasPasaje.map((v) => ({ ...v })),
+    });
+    const etiquetaTrim = especieEditComun.trim();
+    const cientificaTrim = especieEditCientifica.trim();
+    const nextVentanas = ventanasPasaje.map((v, idx) => {
+      const aplica =
+        objetivoEdicionNodos === 'seleccionado'
+          ? nodoSeleccionadoIdx !== null && idx === nodoSeleccionadoIdx
+          : activeMask[idx] !== false && (capaFiltro === 'todas' || v.capa === capaFiltro);
+      if (!aplica) return v;
+      return {
+        ...v,
+        capa: capaEditNodos,
+        etiqueta: etiquetaTrim ? etiquetaTrim : undefined,
+        especieCientifica: etiquetaTrim && cientificaTrim ? cientificaTrim : undefined,
+      };
+    });
+    setVentanasPasaje(nextVentanas);
+    estadoRef.current.needsMaskVisualSync = true;
+    setMensajeGuardado(
+      objetivoEdicionNodos === 'seleccionado' && nodoSeleccionadoIdx !== null
+        ? `Nodo #${nodoSeleccionadoIdx + 1} actualizado.`
+        : 'Nodos activos actualizados.',
+    );
   };
 
   const handleToggleEscucharFiltrado = async () => {
@@ -2915,7 +3028,14 @@ export const Boveda360: React.FC<Boveda360Props> = ({
       puntos3DRef.current.length === ventanasActivas.length
         ? puntos3DRef.current
         : proyectarPuntosEsfera360(ventanasActivas);
-    const mat = construirMatematicaCompletaPasaje(pasaje, ventanasActivas, puntosActuales, {
+    const pasajeConMeta: PasajeJSON = {
+      ...pasaje,
+      titulo: tituloEditado.trim() || pasaje.titulo,
+      localidad: localidadEditada.trim() || pasaje.localidad,
+      descripcion: descripcionEditada.trim() || pasaje.descripcion,
+      modoEspectral: modoEspectralLocal,
+    };
+    const mat = construirMatematicaCompletaPasaje(pasajeConMeta, ventanasActivas, puntosActuales, {
       aislamientoPct,
       frecuenciaCorteHz: cutoffHz,
       radioMinEsfera: SPHERE_MIN_RADIUS,
@@ -2928,6 +3048,42 @@ export const Boveda360: React.FC<Boveda360Props> = ({
         ...fichasOverrides,
       },
     };
+  };
+
+  const obtenerBufferLimpioActual = async (): Promise<AudioBuffer | null> => {
+    if (!audioBuffer) return null;
+    let baseBuf: AudioBuffer;
+    if (aislamientoPct <= 0) {
+      baseBuf = audioBuffer;
+    } else if (spectralBasePctRef.current === aislamientoPct && spectralBaseBufferRef.current) {
+      baseBuf = spectralBaseBufferRef.current;
+    } else {
+      baseBuf = await generarAudioLimpioBuffer(audioBuffer, aislamientoPct);
+      spectralBaseBufferRef.current = baseBuf;
+      spectralBasePctRef.current = aislamientoPct;
+    }
+
+    return activeMask.some((a) => !a)
+      ? aplicarMascaraVentanasAlBuffer(baseBuf, ventanasBaseLimpieza, activeMask)
+      : baseBuf;
+  };
+
+  const handleGuardarCambiosPasaje = async () => {
+    if (!adminAutenticado || !onGuardarEdicionPasaje || guardandoEdicion) return;
+    setGuardandoEdicion(true);
+    setMensajeGuardado(null);
+    try {
+      const pasajeEditado = construirPasajeMatematicoActual();
+      const bufferLimpio = await obtenerBufferLimpioActual();
+      const msg = await onGuardarEdicionPasaje(pasajeEditado, bufferLimpio);
+      setMensajeGuardado(typeof msg === 'string' && msg ? msg : 'Cambios guardados en el catálogo.');
+    } catch (err) {
+      setMensajeGuardado(
+        err instanceof Error ? err.message : 'No se pudieron guardar los cambios del pasaje.',
+      );
+    } finally {
+      setGuardandoEdicion(false);
+    }
   };
 
   const handleToggleAislarEspecie = (nombreComun: string) => {
@@ -3061,6 +3217,7 @@ export const Boveda360: React.FC<Boveda360Props> = ({
   };
 
   const handleGuardarEdicionFicha = (nombreOriginal: string, fichaActualizada: FichaEspecie) => {
+    if (!adminAutenticado) return;
     setFichasOverrides((prev) => ({
       ...prev,
       [nombreOriginal]: fichaActualizada,
@@ -3142,27 +3299,7 @@ export const Boveda360: React.FC<Boveda360Props> = ({
   const handlePrepararPublicacionR2 = async () => {
     if (!onAbrirPublicarR2) return;
     const pasajeEditado = construirPasajeMatematicoActual();
-
-    if (!audioBuffer) {
-      onAbrirPublicarR2(pasajeEditado, null);
-      return;
-    }
-
-    let baseBuf: AudioBuffer;
-    if (aislamientoPct <= 0) {
-      baseBuf = audioBuffer;
-    } else if (spectralBasePctRef.current === aislamientoPct && spectralBaseBufferRef.current) {
-      baseBuf = spectralBaseBufferRef.current;
-    } else {
-      baseBuf = await generarAudioLimpioBuffer(audioBuffer, aislamientoPct);
-      spectralBaseBufferRef.current = baseBuf;
-      spectralBasePctRef.current = aislamientoPct;
-    }
-
-    const bufferLimpio = activeMask.some((a) => !a)
-      ? aplicarMascaraVentanasAlBuffer(baseBuf, ventanasBaseLimpieza, activeMask)
-      : baseBuf;
-
+    const bufferLimpio = await obtenerBufferLimpioActual();
     onAbrirPublicarR2(pasajeEditado, bufferLimpio);
   };
 
@@ -3416,15 +3553,15 @@ export const Boveda360: React.FC<Boveda360Props> = ({
               <span className="text-[#f7f4eb]/25" aria-hidden="true">
                 /
               </span>
-              <span className="text-xs text-[#c8a642] whitespace-nowrap">{pasaje.localidad}</span>
+              <span className="text-xs text-[#c8a642] whitespace-nowrap">{localidadEditada}</span>
             </div>
 
             <h1 className="mt-1 font-editorial text-2xl font-semibold text-[#f7f4eb] leading-tight">
-              {pasaje.titulo}
+              {tituloEditado}
             </h1>
             <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#8ba89c] tabular-nums">
               <span>
-                {nodosActivosCount}/{pasaje.ventanas.length} nodos activos
+                {nodosActivosCount}/{ventanasPasaje.length} nodos activos
               </span>
               <span aria-hidden="true">·</span>
               <span>
@@ -3442,19 +3579,277 @@ export const Boveda360: React.FC<Boveda360Props> = ({
               )}
             </div>
 
-            {adminAutenticado && onAbrirBitacora && (
-              <div className="mt-2.5 pt-2 border-t border-[#f7f4eb]/12 flex items-center gap-2">
+            {adminAutenticado && (
+              <div className="mt-2.5 pt-2 border-t border-[#f7f4eb]/12 flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={onAbrirBitacora}
-                  className="inline-flex items-center gap-1.5 border border-[#c8a642]/70 bg-[#1b362d]/90 px-2.5 py-1 text-[11px] font-medium text-[#f7f4eb] transition-colors hover:bg-[#c8a642] hover:text-[#0c1914] whitespace-nowrap shrink-0 cursor-pointer"
+                  onClick={() => setEditorAbierto((prev) => !prev)}
+                  aria-expanded={editorAbierto}
+                  className={`inline-flex items-center gap-1.5 border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    editorAbierto
+                      ? 'border-[#c8a642] bg-[#c8a642] text-[#0c1914]'
+                      : 'border-[#c8a642]/55 bg-[#1b362d]/85 text-[#f7f4eb] hover:border-[#c8a642]'
+                  }`}
                 >
-                  <BookOpen className="h-3 w-3 text-[#c8a642]" />
-                  <span>Bitácora I+D y Manuales</span>
+                  <Pencil className="h-3 w-3" />
+                  <span>{editorAbierto ? 'Cerrar editor' : 'Editar paisaje'}</span>
                 </button>
+
+                {onAbrirBitacora && (
+                  <button
+                    type="button"
+                    onClick={onAbrirBitacora}
+                    className="inline-flex items-center gap-1.5 border border-[#c8a642]/70 bg-[#1b362d]/90 px-2.5 py-1 text-[11px] font-medium text-[#f7f4eb] transition-colors hover:bg-[#c8a642] hover:text-[#0c1914] whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <BookOpen className="h-3 w-3 text-[#c8a642]" />
+                    <span>Bitácora I+D y Manuales</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
+
+          {adminAutenticado && editorAbierto && !modoContemplacion && (
+            <aside
+              aria-label="Editor completo del pasaje sonoro"
+              className="pointer-events-auto fixed left-5 top-44 z-30 max-h-[calc(100vh-18rem)] w-[min(370px,calc(100vw-2.5rem))] overflow-y-auto border border-[#c8a642]/55 bg-[#0c1914]/96 p-4 text-xs text-[#f7f4eb] shadow-2xl space-y-4"
+            >
+              <div className="flex items-center justify-between border-b border-[#f7f4eb]/12 pb-2">
+                <span className="font-editorial text-lg font-semibold text-[#c8a642]">
+                  Edición Completa del Pasaje
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setEditorAbierto(false)}
+                  aria-label="Cerrar editor del pasaje"
+                  className="p-1 text-[#8ba89c] hover:text-[#f7f4eb] cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {mensajeGuardado && (
+                <div className="border border-[#c8a642]/50 bg-[#1b362d]/80 px-3 py-2 text-[11px] text-[#feca57]">
+                  {mensajeGuardado}
+                </div>
+              )}
+
+              {/* Metadatos del Pasaje */}
+              <div className="space-y-2.5">
+                <p className="text-[10px] uppercase tracking-widest text-[#8ba89c]">
+                  Metadatos y Espectro
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] text-[#8ba89c] mb-1">Título</label>
+                    <input
+                      type="text"
+                      value={tituloEditado}
+                      onChange={(e) => setTituloEditado(e.target.value)}
+                      className="w-full border border-[#f7f4eb]/20 bg-[#1b362d]/75 px-2.5 py-1.5 text-xs text-[#f7f4eb] focus:border-[#c8a642] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-[#8ba89c] mb-1">Localidad</label>
+                    <input
+                      type="text"
+                      list="boveda-localidades-edit"
+                      value={localidadEditada}
+                      onChange={(e) => setLocalidadEditada(e.target.value)}
+                      className="w-full border border-[#f7f4eb]/20 bg-[#1b362d]/75 px-2.5 py-1.5 text-xs text-[#f7f4eb] focus:border-[#c8a642] focus:outline-none"
+                    />
+                    <datalist id="boveda-localidades-edit">
+                      {territorios.map((t) => (
+                        <option key={t.id} value={t.localidad} />
+                      ))}
+                    </datalist>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] text-[#8ba89c] mb-1">
+                    Descripción territorial y bioacústica
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={descripcionEditada}
+                    onChange={(e) => setDescripcionEditada(e.target.value)}
+                    className="w-full border border-[#f7f4eb]/20 bg-[#1b362d]/75 px-2.5 py-1.5 text-xs text-[#f7f4eb] focus:border-[#c8a642] focus:outline-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      { id: 'audible', label: 'Audible (20Hz–20kHz)' },
+                      { id: 'ultrasonico', label: 'Ultrasónico (20–96kHz)' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setModoEspectralLocal(opt.id)}
+                      className={`border px-2 py-1.5 text-[11px] transition-colors cursor-pointer ${
+                        modoEspectralLocal === opt.id
+                          ? 'border-[#c8a642] bg-[#c8a642] text-[#0c1914] font-medium'
+                          : 'border-[#f7f4eb]/20 bg-[#1b362d]/50 text-[#f7f4eb]/80'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Recorte temporal */}
+              <div className="space-y-2 border-t border-[#f7f4eb]/12 pt-3">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-[10px] uppercase tracking-widest text-[#8ba89c]">
+                    <Scissors className="h-3 w-3 text-[#c8a642]" />
+                    <span>Recorte temporal (s)</span>
+                  </span>
+                  <span className="font-mono text-[10px] text-[#feca57] tabular-nums">
+                    {trimInicio.toFixed(1)}s – {trimFin.toFixed(1)}s
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] text-[#8ba89c] mb-0.5">Inicio (s)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={Math.max(0, trimFin - 0.2)}
+                      step={0.1}
+                      value={Number(trimInicio.toFixed(1))}
+                      onChange={(e) => setTrimInicio(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full border border-[#f7f4eb]/20 bg-[#1b362d]/75 px-2 py-1 text-xs tabular-nums focus:border-[#c8a642] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-[#8ba89c] mb-0.5">Fin (s)</label>
+                    <input
+                      type="number"
+                      min={Math.min(pasaje.duracionSeg, trimInicio + 0.2)}
+                      max={pasaje.duracionSeg}
+                      step={0.1}
+                      value={Number(trimFin.toFixed(1))}
+                      onChange={(e) =>
+                        setTrimFin(Math.min(pasaje.duracionSeg, Number(e.target.value) || pasaje.duracionSeg))
+                      }
+                      className="w-full border border-[#f7f4eb]/20 bg-[#1b362d]/75 px-2 py-1 text-xs tabular-nums focus:border-[#c8a642] focus:outline-none"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAplicarRecorteTemporal}
+                  className="w-full border border-[#c8a642]/50 bg-[#1b362d]/70 px-3 py-1.5 text-[11px] font-medium text-[#f7f4eb] hover:border-[#c8a642] cursor-pointer"
+                >
+                  Silenciar fuera del rango temporal
+                </button>
+              </div>
+
+              {/* Edición de Capas y Especies en Nodos */}
+              <div className="space-y-2 border-t border-[#f7f4eb]/12 pt-3">
+                <p className="text-[10px] uppercase tracking-widest text-[#8ba89c]">
+                  Clasificación de Nodos 3D
+                </p>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setObjetivoEdicionNodos('activos')}
+                    className={`border px-2 py-1 text-[11px] cursor-pointer ${
+                      objetivoEdicionNodos === 'activos'
+                        ? 'border-[#c8a642] bg-[#1b362d] text-[#feca57]'
+                        : 'border-[#f7f4eb]/15 text-[#8ba89c]'
+                    }`}
+                  >
+                    Nodos activos ({nodosActivosCount})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={nodoSeleccionadoIdx === null}
+                    onClick={() => setObjetivoEdicionNodos('seleccionado')}
+                    className={`border px-2 py-1 text-[11px] cursor-pointer disabled:opacity-40 ${
+                      objetivoEdicionNodos === 'seleccionado'
+                        ? 'border-[#c8a642] bg-[#1b362d] text-[#feca57]'
+                        : 'border-[#f7f4eb]/15 text-[#8ba89c]'
+                    }`}
+                  >
+                    {nodoSeleccionadoIdx !== null
+                      ? `Nodo #${nodoSeleccionadoIdx + 1}`
+                      : 'Clic en nodo'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(['aves', 'bosque', 'atmosfera'] as const).map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setCapaEditNodos(c)}
+                      className={`border px-2 py-1 text-[11px] capitalize cursor-pointer ${
+                        capaEditNodos === c
+                          ? 'border-[#c8a642] bg-[#c8a642] text-[#0c1914] font-medium'
+                          : 'border-[#f7f4eb]/15 bg-[#1b362d]/50 text-[#f7f4eb]/80'
+                      }`}
+                    >
+                      {c}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] text-[#8ba89c] mb-0.5">Especie común</label>
+                    <input
+                      type="text"
+                      value={especieEditComun}
+                      onChange={(e) => setEspecieEditComun(e.target.value)}
+                      placeholder="Ej. Chercán"
+                      className="w-full border border-[#f7f4eb]/20 bg-[#1b362d]/75 px-2 py-1 text-xs text-[#f7f4eb] focus:border-[#c8a642] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-[#8ba89c] mb-0.5">Nombre científico</label>
+                    <input
+                      type="text"
+                      value={especieEditCientifica}
+                      onChange={(e) => setEspecieEditCientifica(e.target.value)}
+                      placeholder="Troglodytes aedon"
+                      className="w-full border border-[#f7f4eb]/20 bg-[#1b362d]/75 px-2 py-1 text-xs italic text-[#f7f4eb] focus:border-[#c8a642] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleAplicarEdicionNodos}
+                  className="inline-flex w-full items-center justify-center gap-1.5 border border-[#c8a642]/50 bg-[#1b362d]/70 px-3 py-1.5 text-[11px] font-medium text-[#f7f4eb] hover:border-[#c8a642] cursor-pointer"
+                >
+                  <Check className="h-3 w-3 text-[#c8a642]" />
+                  <span>Aplicar capa / etiqueta a nodos</span>
+                </button>
+              </div>
+
+              {/* Guardado persistente */}
+              {adminAutenticado && onGuardarEdicionPasaje && (
+                <div className="border-t border-[#f7f4eb]/12 pt-3">
+                  <button
+                    type="button"
+                    disabled={guardandoEdicion}
+                    onClick={() => void handleGuardarCambiosPasaje()}
+                    className="inline-flex w-full items-center justify-center gap-2 border border-[#c8a642] bg-[#c8a642] px-3 py-2 text-xs font-medium text-[#0c1914] hover:bg-[#d8b85b] disabled:opacity-50 cursor-pointer"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    <span>
+                      {guardandoEdicion ? 'Guardando cambios…' : 'Guardar cambios del paisaje'}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </aside>
+          )}
 
           {/* Selector de 4 Modos de Limpieza Bioacústica + Historial (Exclusivo de Estudio Acústico) */}
           {esEstudio && (
@@ -3918,7 +4313,7 @@ export const Boveda360: React.FC<Boveda360Props> = ({
               aislada={especieAislada === fichaActiva.nombreComun}
               duracionDetectadaSeg={resumenFichaActiva?.duracionTotalSeg}
               ventanasCount={resumenFichaActiva?.ventanasCount}
-              editable={esEstudio}
+              editable={adminAutenticado}
               adminAutenticado={adminAutenticado}
               onGuardarFicha={handleGuardarEdicionFicha}
               onCerrar={() => setMostrarFicha(false)}
@@ -3972,6 +4367,12 @@ export const Boveda360: React.FC<Boveda360Props> = ({
           onExportarMatematicaCSV={handleExportarMatematicaCSV}
           onToggleContemplacion={() => setModoContemplacion((v) => !v)}
           adminAutenticado={adminAutenticado}
+          onGuardarEdicion={
+            adminAutenticado && onGuardarEdicionPasaje && (esEstudio || editorAbierto)
+              ? () => void handleGuardarCambiosPasaje()
+              : undefined
+          }
+          guardandoEdicion={guardandoEdicion}
           onPublicarR2={handlePrepararPublicacionR2}
         />
     </div>
