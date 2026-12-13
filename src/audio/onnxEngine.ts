@@ -254,7 +254,7 @@ export async function inferirLotesBioacusticos(
     customModelBuffer = null,
     modelUrl = DEFAULT_MODEL_URL,
     labelsUrl = DEFAULT_LABELS_URL,
-    batchSize = 8,
+    batchSize = 1,
     onProgress,
   } = opciones;
 
