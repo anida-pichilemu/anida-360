@@ -190,7 +190,7 @@ async function obtenerSesionONNX(
   configurarEntornoOnnxWasm();
 
   const hasWebGpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
-  const providers: Array<'webgpu' | 'wasm'> = hasWebGpu ? ['webgpu', 'wasm'] : ['wasm'];
+  const providers: Array<'webgpu' | 'wasm'> = ['wasm'];
 
   for (const ep of providers) {
     try {
