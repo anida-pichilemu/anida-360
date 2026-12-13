@@ -90,6 +90,14 @@ export type ModoEspectral = 'audible' | 'ultrasonico';
 
 export type TipoRegistroPasaje = 'pasaje' | 'especie';
 
+export type ContinenteBioacustico = 'global' | 'america-sur' | 'america-norte' | 'europa';
+
+export interface FiltroGeografico {
+  continente: ContinenteBioacustico;
+  pais: string;
+  region: string;
+}
+
 export interface FichaEspecie {
   id: string;
   nombreComun: string;
@@ -113,6 +121,7 @@ export interface PasajeJSON {
   motor: MotorInferencia;
   modoEspectral?: ModoEspectral;
   tipoRegistro?: TipoRegistroPasaje;
+  filtroGeografico?: FiltroGeografico;
   especiePrincipal?: FichaEspecie;
   fichasEspecies?: Record<string, FichaEspecie>;
   creadoEn: string;

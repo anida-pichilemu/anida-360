@@ -1,5 +1,11 @@
+import { obtenerEspeciesPermitidas } from '../data/avifaunaRegiones';
 import { CATALOGO_ESPECIES_SECANO } from '../data/especiesCatalogo';
-import type { CapaClasificada, EspecieTerritorial, ModoEspectral } from '../types/bioacustica';
+import type {
+  CapaClasificada,
+  EspecieTerritorial,
+  FiltroGeografico,
+  ModoEspectral,
+} from '../types/bioacustica';
 import { TARGET_SAMPLE_RATE } from './audioDecoder';
 
 export interface AnalisisEspectralVentana {
@@ -120,8 +126,15 @@ function emparejarEspecie(
   actividadVocal: number,
   especiesReferencia: EspecieTerritorial[],
   isUltra: boolean,
+  filtroGeografico?: FiltroGeografico,
 ): { etiqueta?: string; especieCientifica?: string; confianza?: number } {
-  const poolRegional = CATALOGO_ESPECIES_SECANO.filter((e) => Boolean(e.esUltrasonico) === isUltra);
+  const poolBase = CATALOGO_ESPECIES_SECANO.filter((e) => Boolean(e.esUltrasonico) === isUltra);
+  const permitidas = !isUltra && filtroGeografico ? obtenerEspeciesPermitidas(filtroGeografico) : null;
+  const poolGeografico =
+    permitidas !== null
+      ? poolBase.filter((e) => permitidas.has(e.nombreCientifico.toLowerCase()))
+      : poolBase;
+  const poolRegional = poolGeografico.length > 0 ? poolGeografico : poolBase;
   const nombresPrioritarios = new Set(
     especiesReferencia.map((e) => e.nombreComun.toLowerCase()),
   );
@@ -180,6 +193,7 @@ export interface OpcionesAnalisisEspectral {
   sampleRate?: number;
   modoEspectral?: ModoEspectral;
   especiesReferencia?: EspecieTerritorial[];
+  filtroGeografico?: FiltroGeografico;
   onProgress?: (pct: number) => void;
 }
 
@@ -200,6 +214,7 @@ export async function analizarMicroVentanasEspectrales(
   const sampleRate = opts.sampleRate ?? TARGET_SAMPLE_RATE;
   const modoEspectral = opts.modoEspectral ?? 'audible';
   const especiesReferencia = opts.especiesReferencia ?? [];
+  const filtroGeografico = opts.filtroGeografico;
   const onProgress = opts.onProgress;
 
   const sampleLen = ventanas[0]?.muestras.length ?? Math.round(sampleRate * 0.03);
@@ -351,6 +366,7 @@ export async function analizarMicroVentanasEspectrales(
         actividadVocal,
         especiesReferencia,
         isUltra,
+        filtroGeografico,
       );
     }
 

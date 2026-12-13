@@ -1,7 +1,9 @@
+import { FILTRO_GEOGRAFICO_DEFECTO } from '../data/avifaunaRegiones';
 import { buscarFichaEspecie } from '../data/especiesCatalogo';
 import type {
   EspecieTerritorial,
   FichaEspecie,
+  FiltroGeografico,
   ModoEspectral,
   PasajeJSON,
   ProgresoProcesamiento,
@@ -25,6 +27,7 @@ export interface OpcionesPipeline {
   preservarSampleRateNativo?: boolean;
   especiesReferencia?: EspecieTerritorial[];
   eventosProgramados?: EventoVocalProgramado[];
+  filtroGeografico?: FiltroGeografico;
   customModelBuffer?: ArrayBuffer | null;
   onProgress?: (estado: ProgresoProcesamiento) => void;
   onAudioDecoded?: (buffer: AudioBuffer) => void;
@@ -49,6 +52,7 @@ export async function procesarPasajeAudio(
     preservarSampleRateNativo = modoEspectral === 'ultrasonico',
     especiesReferencia = [],
     eventosProgramados,
+    filtroGeografico = FILTRO_GEOGRAFICO_DEFECTO,
     customModelBuffer = null,
     onProgress,
     onAudioDecoded,
@@ -87,10 +91,12 @@ export async function procesarPasajeAudio(
   });
 
   const inferencia = await inferirLotesBioacusticos(segmentado.ventanas, {
+    pasajeId: id,
     monoSignal: segmentado.monoSignal,
     sampleRate: segmentado.sampleRate,
     modoEspectral,
     especiesReferencia,
+    filtroGeografico,
     customModelBuffer,
     onProgress: (pct) => {
       onProgress?.({
@@ -98,7 +104,7 @@ export async function procesarPasajeAudio(
         progreso: 0.35 + pct * 0.4,
         detalle:
           customModelBuffer && modoEspectral !== 'ultrasonico'
-            ? 'Analizando micro-ventanas de 30 ms e inferencia ONNX…'
+            ? 'Analizando micro-ventanas de 30 ms e inferencia BirdNET ONNX…'
             : 'Extrayendo espacio de timbre continuo (30 ms)…',
       });
     },
@@ -220,6 +226,7 @@ export async function procesarPasajeAudio(
     motor: inferencia.motor,
     modoEspectral,
     tipoRegistro: 'pasaje',
+    filtroGeografico,
     fichasEspecies,
     creadoEn: new Date().toISOString(),
     estadisticas: {
@@ -271,6 +278,7 @@ export function validarPasajeJSON(raw: unknown): PasajeJSON {
         ? 'ultrasonico'
         : 'audible',
     tipoRegistro: obj.tipoRegistro === 'especie' ? 'especie' : 'pasaje',
+    filtroGeografico: obj.filtroGeografico,
     especiePrincipal: obj.especiePrincipal,
     fichasEspecies: obj.fichasEspecies,
     creadoEn: obj.creadoEn || new Date().toISOString(),

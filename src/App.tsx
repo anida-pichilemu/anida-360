@@ -19,6 +19,10 @@ import {
   type ArchivosEdicionRecorrido,
   type RecorridoVisualData,
 } from './components/Recorrido360Viewer';
+import {
+  FILTRO_GEOGRAFICO_DEFECTO,
+  normalizarFiltroGeografico,
+} from './data/avifaunaRegiones';
 import type { EstacionRecorrido360 } from './data/recorridosData';
 import { TERRITORIOS_SECANO } from './data/territorios';
 import {
@@ -38,6 +42,7 @@ import {
 } from './services/pasajesApi';
 import type {
   FichaEspecie,
+  FiltroGeografico,
   ModoEspectral,
   PasajeJSON,
   ProgresoProcesamiento,
@@ -70,6 +75,9 @@ export default function App() {
   const [transicionando, setTransicionando] = useState(false);
   const [procesando, setProcesando] = useState<ProgresoProcesamiento | null>(null);
   const [errorMensaje, setErrorMensaje] = useState<string | null>(null);
+  const [filtroGeografico, setFiltroGeografico] = useState<FiltroGeografico>(
+    FILTRO_GEOGRAFICO_DEFECTO,
+  );
 
   const [sesionAdmin, setSesionAdmin] = useState<SesionAdmin | null>(null);
   const [adminModalAbierto, setAdminModalAbierto] = useState(false);
@@ -301,6 +309,7 @@ export default function App() {
       onnxFile,
       modoEspectral = 'audible',
       perfilDestino = 'estudio',
+      filtroGeografico: filtroParam,
     }: {
       audioFile: File;
       titulo: string;
@@ -309,9 +318,12 @@ export default function App() {
       onnxFile: File | null;
       modoEspectral?: ModoEspectral;
       perfilDestino?: 'estudio' | 'ultrasonico';
+      filtroGeografico?: FiltroGeografico;
     }) => {
       setErrorMensaje(null);
       try {
+        const filtroActivo = normalizarFiltroGeografico(filtroParam ?? filtroGeografico);
+        setFiltroGeografico(filtroActivo);
         setProcesando({
           etapa: 'decodificando',
           progreso: 0.04,
@@ -335,6 +347,7 @@ export default function App() {
           localidad,
           descripcion,
           especiesReferencia: territorioRef?.especies ?? TERRITORIOS_SECANO[0].especies,
+          filtroGeografico: filtroActivo,
           customModelBuffer: esUltra ? null : modelBuffer,
           modoEspectral,
           preservarSampleRateNativo: esUltra,
@@ -356,7 +369,7 @@ export default function App() {
         );
       }
     },
-    [territorios, entrarEnBoveda],
+    [territorios, entrarEnBoveda, filtroGeografico],
   );
 
   const cargarPasajePreprocesado = useCallback(
@@ -884,6 +897,8 @@ export default function App() {
           audioUrl={audioUrlActivo}
           audioBuffer={audioBufferActivo}
           territorios={territorios}
+          filtroGeograficoInicial={pasajeActivo.filtroGeografico ?? filtroGeografico}
+          onCambiarFiltroGeografico={setFiltroGeografico}
           abrirEditorInicial={Boolean(sesionAdminVigente) && abrirEditorBoveda}
           onVolverCatalogo={volverAlCatalogo}
           onCambiarTerritorio={cambiarTerritorioDesdeBoveda}
@@ -904,6 +919,8 @@ export default function App() {
           fuenteCatalogo={fuenteCatalogo}
           procesando={procesando}
           errorMensaje={errorMensaje}
+          filtroGeografico={filtroGeografico}
+          onCambiarFiltroGeografico={setFiltroGeografico}
           onSeleccionarTerritorio={(t, perfil) => void abrirTerritorio(t, perfil, false)}
           onEditarTerritorio={
             sesionAdminVigente ? (t) => void abrirTerritorio(t, 'estudio', true) : undefined

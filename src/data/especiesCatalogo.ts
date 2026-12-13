@@ -382,13 +382,16 @@ export function buscarFichaEspecie(
       }
     }
   }
-  const encontrada = CATALOGO_ESPECIES_SECANO.find(
-    (e) => e.nombreComun.toLowerCase() === key,
-  );
+  const sciKey = especieCientificaFallback?.trim().toLowerCase();
+  const encontrada =
+    CATALOGO_ESPECIES_SECANO.find((e) => e.nombreComun.toLowerCase() === key) ??
+    (sciKey
+      ? CATALOGO_ESPECIES_SECANO.find((e) => e.nombreCientifico.toLowerCase() === sciKey)
+      : undefined);
   if (encontrada) {
     return {
       id: encontrada.id,
-      nombreComun: encontrada.nombreComun,
+      nombreComun: nombreComun.trim() || encontrada.nombreComun,
       nombreCientifico: encontrada.nombreCientifico,
       habitat: encontrada.habitat,
       rangoHz: encontrada.rangoHz,

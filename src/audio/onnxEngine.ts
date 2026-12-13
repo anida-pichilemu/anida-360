@@ -1,6 +1,19 @@
 import * as ort from 'onnxruntime-web';
-import { CATALOGO_ESPECIES_SECANO } from '../data/especiesCatalogo';
-import type { EspecieTerritorial, MotorInferencia } from '../types/bioacustica';
+import {
+  CATALOGO_AVIFAUNA_MUNDIAL,
+  FILTRO_GEOGRAFICO_DEFECTO,
+  normalizarFiltroGeografico,
+  obtenerEspeciesPermitidas,
+  traducirNombreEspeciePorFiltro,
+} from '../data/avifaunaRegiones';
+import { buscarFichaEspecie, CATALOGO_ESPECIES_SECANO } from '../data/especiesCatalogo';
+import type {
+  EspecieTerritorial,
+  FichaEspecie,
+  FiltroGeografico,
+  MotorInferencia,
+  VentanaAcustica,
+} from '../types/bioacustica';
 import { WINDOW_SAMPLES } from './audioDecoder';
 import {
   analizarMicroVentanasEspectrales,
@@ -16,41 +29,41 @@ export interface ResultadoInferenciaLotes {
 export interface EtiquetaBirdnet {
   indice: number;
   nombreCientifico: string;
-  nombreComun: string;
+  nombreComunOriginal: string;
   esNoAviar: boolean;
+}
+
+interface MacroCandidatoBirdnet {
+  classIdx: number;
+  prob: number;
+}
+
+interface MacroVentanaCache {
+  tInicioSeg: number;
+  tFinSeg: number;
+  candidatos: MacroCandidatoBirdnet[];
+}
+
+interface BirdnetPasajeCache {
+  sampleRate: number;
+  labels: EtiquetaBirdnet[] | null;
+  macroVentanas: MacroVentanaCache[];
+  provider: 'onnx-wasm';
 }
 
 export const BIRDNET_SAMPLE_RATE = 48000;
 export const BIRDNET_WINDOW_SECONDS = 3;
 export const BIRDNET_WINDOW_SAMPLES = BIRDNET_SAMPLE_RATE * BIRDNET_WINDOW_SECONDS; // 144.000 muestras @ 48 kHz
+export const BIRDNET_BATCH_SIZE = 1; // Lote fijo de forma [1, 144000]
 
 const DEFAULT_MODEL_URL =
   (import.meta.env.VITE_MODEL_URL as string | undefined) || '/api/media/birdnet.onnx';
 const DEFAULT_LABELS_URL =
   (import.meta.env.VITE_LABELS_URL as string | undefined) || '/api/media/labels.txt';
 
-// Mapeo prioritario de nombres científicos BirdNET V2.4 a nombres comunes chilenos (Secano Costero)
-const MAPA_ESPECIES_CHILE: Record<string, string> = {
-  'milvago chimango': 'Tiuque',
-  'daptrius chimango': 'Tiuque',
-  'diuca diuca': 'Diuca',
-  'vanellus chilensis': 'Queltehue',
-  'tachuris rubrigastra': 'Siete colores',
-  'phleocryptes melanops': 'Trabajador',
-  'troglodytes aedon': 'Chercán',
-  'mimus thenca': 'Tenca',
-  'zonotrichia capensis': 'Chincol',
-  'leistes loyca': 'Loica',
-  'sturnella loyca': 'Loica',
-  'elaenia albiceps': 'Fío-fío',
-};
-
-for (const esp of CATALOGO_ESPECIES_SECANO) {
-  const key = esp.nombreCientifico.trim().toLowerCase();
-  if (key && !MAPA_ESPECIES_CHILE[key]) {
-    MAPA_ESPECIES_CHILE[key] = esp.nombreComun;
-  }
-}
+// Configuración obligatoria ONNX Runtime WASM desde CDN con un solo hilo
+ort.env.wasm.wasmPaths = 'https://cdn.' + 'jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
+ort.env.wasm.numThreads = 1;
 
 const CLASES_NO_AVIARES = new Set([
   'noise',
@@ -67,20 +80,20 @@ const CLASES_NO_AVIARES = new Set([
   'fireworks',
 ]);
 
-function configurarEntornoOnnxWasm(): void {
-  ort.env.wasm.wasmPaths = 'https://cdn.' + 'jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
-  ort.env.wasm.numThreads = 1;
-}
-
-configurarEntornoOnnxWasm();
+const INDICES_CONOCIDOS_GLOB = new Set<string>(
+  CATALOGO_AVIFAUNA_MUNDIAL.flatMap((e) => [
+    e.cientifico.toLowerCase(),
+    ...(e.aliases?.map((a) => a.toLowerCase()) ?? []),
+  ]),
+);
 
 let cachedSession: {
   key: string;
   session: ort.InferenceSession;
-  provider: 'onnx-webgpu' | 'onnx-wasm';
 } | null = null;
 
 const cachedLabelsByUrl = new Map<string, EtiquetaBirdnet[]>();
+const birdnetCachePorPasaje = new Map<string, BirdnetPasajeCache>();
 
 function esBufferOnnxValido(buffer: ArrayBuffer): boolean {
   if (buffer.byteLength < 1024) return false;
@@ -94,7 +107,7 @@ function esBufferOnnxValido(buffer: ArrayBuffer): boolean {
 
 /**
  * Parsea el archivo labels.txt en formato nativo BirdNET V2.4 (`NombreCientifico_NombreComun`)
- * y traduce especies del Secano Costero chileno a su nombre común local.
+ * y marca clases no aviares (noise, human, engine, siren, dog, etc.).
  */
 export function parsearEtiquetasBirdnet(rawText: string): EtiquetaBirdnet[] {
   const lines = rawText.replace(/\r\n/g, '\n').split('\n');
@@ -106,12 +119,10 @@ export function parsearEtiquetasBirdnet(rawText: string): EtiquetaBirdnet[] {
     const clean = line.trim();
     const sepIdx = clean.indexOf('_');
     const nombreCientifico = (sepIdx >= 0 ? clean.slice(0, sepIdx) : clean).trim();
-    const nombreOriginal = (sepIdx >= 0 ? clean.slice(sepIdx + 1) : clean).trim();
+    const nombreComunOriginal = (sepIdx >= 0 ? clean.slice(sepIdx + 1) : clean).trim();
 
     const sciLower = nombreCientifico.toLowerCase();
-    const origLower = nombreOriginal.toLowerCase();
-    const nombreComun =
-      MAPA_ESPECIES_CHILE[sciLower] || nombreOriginal || nombreCientifico || `Especie ${indice}`;
+    const origLower = nombreComunOriginal.toLowerCase();
 
     const esNoAviar =
       !clean ||
@@ -121,7 +132,7 @@ export function parsearEtiquetasBirdnet(rawText: string): EtiquetaBirdnet[] {
     return {
       indice,
       nombreCientifico,
-      nombreComun,
+      nombreComunOriginal: nombreComunOriginal || nombreCientifico || `Especie ${indice}`,
       esNoAviar,
     };
   });
@@ -157,13 +168,10 @@ async function obtenerEtiquetasBirdnet(
 async function obtenerSesionONNX(
   customModelBuffer?: ArrayBuffer | null,
   modelUrl: string = DEFAULT_MODEL_URL,
-): Promise<{
-  session: ort.InferenceSession;
-  provider: 'onnx-webgpu' | 'onnx-wasm';
-} | null> {
+): Promise<ort.InferenceSession | null> {
   const cacheKey = customModelBuffer ? `custom-${customModelBuffer.byteLength}` : modelUrl;
   if (cachedSession && cachedSession.key === cacheKey) {
-    return { session: cachedSession.session, provider: cachedSession.provider };
+    return cachedSession.session;
   }
 
   let modelBytes: ArrayBuffer;
@@ -187,29 +195,23 @@ async function obtenerSesionONNX(
     }
   }
 
-  configurarEntornoOnnxWasm();
+  ort.env.wasm.wasmPaths = 'https://cdn.' + 'jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
+  ort.env.wasm.numThreads = 1;
 
-  const hasWebGpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
-  const providers: Array<'webgpu' | 'wasm'> = ['wasm'];
-
-  for (const ep of providers) {
-    try {
-      const session = await ort.InferenceSession.create(modelBytes, {
-        executionProviders: [ep],
-        graphOptimizationLevel: 'all',
-      });
-      const providerTag = ep === 'webgpu' ? 'onnx-webgpu' : 'onnx-wasm';
-      cachedSession = { key: cacheKey, session, provider: providerTag };
-      return { session, provider: providerTag };
-    } catch {
-      // Intentar siguiente proveedor (WebGPU -> WASM)
-    }
+  try {
+    // Proveedor obligatorio 'wasm' (WebGPU falla con el kernel MEL_SPEC2 de BirdNET V2.4)
+    const session = await ort.InferenceSession.create(modelBytes, {
+      executionProviders: ['wasm'],
+      graphOptimizationLevel: 'all',
+    });
+    cachedSession = { key: cacheKey, session };
+    return session;
+  } catch {
+    return null;
   }
-
-  return null;
 }
 
-function asegurarSeñal48kHz(signal: Float32Array, sampleRate: number): Float32Array {
+function asegurarSenal48kHz(signal: Float32Array, sampleRate: number): Float32Array {
   if (sampleRate === BIRDNET_SAMPLE_RATE || signal.length === 0) {
     return signal;
   }
@@ -226,46 +228,157 @@ function asegurarSeñal48kHz(signal: Float32Array, sampleRate: number): Float32A
   return out;
 }
 
+function seleccionarGanadorVentanaConFiltro(
+  candidatos: MacroCandidatoBirdnet[],
+  labels: EtiquetaBirdnet[] | null,
+  permitidas: Map<string, string> | null,
+  filtro: FiltroGeografico,
+): { prob: number; etiqueta?: string; especieCientifica?: string } | null {
+  const threshold = labels ? 0.22 : 0.35;
+
+  for (const cand of candidatos) {
+    if (cand.prob < threshold) break;
+
+    if (!labels || cand.classIdx >= labels.length) {
+      return { prob: cand.prob };
+    }
+
+    const lbl = labels[cand.classIdx];
+    if (lbl.esNoAviar) continue;
+
+    const sciLower = lbl.nombreCientifico.toLowerCase();
+    if (permitidas && !permitidas.has(sciLower)) {
+      continue;
+    }
+
+    const nombreLocal =
+      permitidas?.get(sciLower) ??
+      traducirNombreEspeciePorFiltro(lbl.nombreCientifico, lbl.nombreComunOriginal, filtro);
+
+    return {
+      prob: cand.prob,
+      etiqueta: nombreLocal,
+      especieCientifica: lbl.nombreCientifico,
+    };
+  }
+
+  return null;
+}
+
+function aplicarCacheBirdnetAVentanas<
+  T extends {
+    tInicio?: number;
+    tFin?: number;
+    tCentro?: number;
+    capa: 'aves' | 'bosque' | 'atmosfera';
+    actividadVocal: number;
+    energiaAgudos: number;
+    etiqueta?: string;
+    especieCientifica?: string;
+    confianza?: number;
+  },
+>(
+  items: T[],
+  cache: BirdnetPasajeCache,
+  filtro: FiltroGeografico,
+): void {
+  const permitidas = obtenerEspeciesPermitidas(filtro);
+  const mejorPorMicro = new Map<
+    number,
+    { prob: number; etiqueta?: string; especieCientifica?: string }
+  >();
+
+  const stepSec = 0.03;
+  for (const mw of cache.macroVentanas) {
+    const ganador = seleccionarGanadorVentanaConFiltro(
+      mw.candidatos,
+      cache.labels,
+      permitidas,
+      filtro,
+    );
+    if (!ganador) continue;
+
+    for (let m = 0; m < items.length; m++) {
+      const tC = items[m].tCentro ?? (m + 0.5) * stepSec;
+      if (tC >= mw.tInicioSeg && tC <= mw.tFinSeg) {
+        const prev = mejorPorMicro.get(m);
+        if (!prev || ganador.prob > prev.prob) {
+          mejorPorMicro.set(m, ganador);
+        }
+      }
+    }
+  }
+
+  for (let m = 0; m < items.length; m++) {
+    const item = items[m];
+    const det = mejorPorMicro.get(m);
+
+    if (det?.etiqueta) {
+      if (item.capa === 'aves' || item.actividadVocal >= 0.22 || item.energiaAgudos >= 0.2) {
+        item.capa = 'aves';
+        item.etiqueta = det.etiqueta;
+        item.especieCientifica = det.especieCientifica;
+        item.confianza = Number(Math.min(0.99, det.prob).toFixed(2));
+      }
+    } else if (det && item.capa === 'aves') {
+      item.confianza = Number(Math.min(0.99, det.prob).toFixed(2));
+    } else if (cache.labels) {
+      // Limpiar etiquetas previas que no corresponden al nuevo filtro geográfico
+      if (item.etiqueta && permitidas) {
+        const sci = item.especieCientifica?.trim().toLowerCase() ?? '';
+        if (!sci || !permitidas.has(sci)) {
+          item.etiqueta = undefined;
+          item.especieCientifica = undefined;
+          item.confianza = undefined;
+        }
+      }
+    }
+  }
+}
+
 /**
  * Ejecuta análisis espectral continuo sobre micro-ventanas de 30 ms y,
- * si el modelo BirdNET V2.4 ONNX (/api/media/birdnet.onnx) y sus etiquetas
- * (/api/media/labels.txt) están disponibles en R2 (o cargados manualmente),
- * ejecuta inferencia nativa a 48.000 Hz (144.000 muestras = 3 s) por macro-lotes.
+ * si BirdNET V2.4 ONNX (/api/media/birdnet.onnx) y /api/media/labels.txt están disponibles
+ * (o cargados manualmente), ejecuta inferencia nativa a 48.000 Hz con lotes de forma [1, 144000]
+ * usando exclusivamente executionProviders: ['wasm'] y filtrando por región geográfica.
  */
 export async function inferirLotesBioacusticos(
   ventanas: Array<{ id: number; muestras: Float32Array }>,
   opciones: {
+    pasajeId?: string;
     monoSignal?: Float32Array;
     sampleRate?: number;
     modoEspectral?: 'audible' | 'ultrasonico';
     especiesReferencia?: EspecieTerritorial[];
+    filtroGeografico?: FiltroGeografico;
     customModelBuffer?: ArrayBuffer | null;
     modelUrl?: string;
     labelsUrl?: string;
-    batchSize?: number;
     onProgress?: (pct: number) => void;
   } = {},
 ): Promise<ResultadoInferenciaLotes> {
   const {
+    pasajeId,
     monoSignal,
     sampleRate = BIRDNET_SAMPLE_RATE,
     modoEspectral = 'audible',
     especiesReferencia = [],
+    filtroGeografico = FILTRO_GEOGRAFICO_DEFECTO,
     customModelBuffer = null,
     modelUrl = DEFAULT_MODEL_URL,
     labelsUrl = DEFAULT_LABELS_URL,
-    batchSize = 1,
     onProgress,
   } = opciones;
 
+  const filtroNorm = normalizarFiltroGeografico(filtroGeografico);
   onProgress?.(0.05);
 
-  // En modo ultrasónico (96/192 kHz) usamos exclusivamente el análisis espectral de banda alta
   if (modoEspectral === 'ultrasonico') {
     const analisis = await analizarMicroVentanasEspectrales(ventanas, {
       sampleRate,
       modoEspectral,
       especiesReferencia,
+      filtroGeografico: filtroNorm,
       onProgress: (pct) => onProgress?.(0.05 + pct * 0.95),
     });
     onProgress?.(1);
@@ -276,19 +389,19 @@ export async function inferirLotesBioacusticos(
     };
   }
 
-  // Ejecutar análisis de micro-ventanas (30 ms), carga de birdnet.onnx y carga de labels.txt en paralelo
-  const [analisis, onnxLoaded, labels] = await Promise.all([
+  const [analisis, session, labels] = await Promise.all([
     analizarMicroVentanasEspectrales(ventanas, {
       sampleRate,
       modoEspectral,
       especiesReferencia,
-      onProgress: (pct) => onProgress?.(0.05 + pct * 0.6),
+      filtroGeografico: filtroNorm,
+      onProgress: (pct) => onProgress?.(0.05 + pct * 0.55),
     }),
     obtenerSesionONNX(customModelBuffer, modelUrl),
     obtenerEtiquetasBirdnet(labelsUrl),
   ]);
 
-  if (!onnxLoaded || !monoSignal || monoSignal.length < WINDOW_SAMPLES) {
+  if (!session || !monoSignal || monoSignal.length < WINDOW_SAMPLES) {
     onProgress?.(1);
     return {
       motor: 'espectral-webaudio',
@@ -297,8 +410,7 @@ export async function inferirLotesBioacusticos(
     };
   }
 
-  const signal48k = asegurarSeñal48kHz(monoSignal, sampleRate);
-  const { session, provider } = onnxLoaded;
+  const signal48k = asegurarSenal48kHz(monoSignal, sampleRate);
   const inputName = session.inputNames[0];
   const outputNames = session.outputNames;
   const logitsOutputName =
@@ -311,109 +423,90 @@ export async function inferirLotesBioacusticos(
   }
   if (macroStarts.length === 0) macroStarts.push(0);
 
-  const mejorDeteccionPorMicro = new Map<
-    number,
-    { prob: number; etiqueta?: string; especieCientifica?: string }
-  >();
+  const macroVentanas: MacroVentanaCache[] = [];
+  const windowData = new Float32Array(BIRDNET_BATCH_SIZE * BIRDNET_WINDOW_SAMPLES);
 
   try {
-    for (let start = 0; start < macroStarts.length; start += batchSize) {
-      const end = Math.min(macroStarts.length, start + batchSize);
-      const count = end - start;
-      const batchData = new Float32Array(count * BIRDNET_WINDOW_SAMPLES);
+    // Lote fijo batchSize = 1: ventanas individuales de forma [1, 144000]
+    for (let idx = 0; idx < macroStarts.length; idx++) {
+      const s0 = macroStarts[idx];
+      windowData.fill(0);
+      const sliceLen = Math.min(BIRDNET_WINDOW_SAMPLES, signal48k.length - s0);
+      windowData.set(signal48k.subarray(s0, s0 + sliceLen), 0);
 
-      for (let b = 0; b < count; b++) {
-        const s0 = macroStarts[start + b];
-        const sliceLen = Math.min(BIRDNET_WINDOW_SAMPLES, signal48k.length - s0);
-        batchData.set(signal48k.subarray(s0, s0 + sliceLen), b * BIRDNET_WINDOW_SAMPLES);
-      }
-
-      const inputTensor = new ort.Tensor('float32', batchData, [count, BIRDNET_WINDOW_SAMPLES]);
+      const inputTensor = new ort.Tensor('float32', windowData, [
+        BIRDNET_BATCH_SIZE,
+        BIRDNET_WINDOW_SAMPLES,
+      ]);
       const results = await session.run({ [inputName]: inputTensor });
       const logitsTensor = results[logitsOutputName];
       const logitsData = logitsTensor ? (logitsTensor.data as Float32Array) : null;
-      const numClasses = logitsData ? Math.max(1, Math.floor(logitsData.length / count)) : 0;
+      const numClasses = logitsData ? logitsData.length : 0;
 
+      const candidatos: MacroCandidatoBirdnet[] = [];
       if (logitsData && numClasses > 1) {
-        const microPorPaso = Math.max(1, Math.round(sampleRate * 0.03));
+        let rowMin = Infinity;
+        let rowMax = -Infinity;
+        for (let c = 0; c < numClasses; c++) {
+          const val = logitsData[c];
+          if (val < rowMin) rowMin = val;
+          if (val > rowMax) rowMax = val;
+        }
+        const esLogits = rowMin < 0 || rowMax > 1;
 
-        for (let b = 0; b < count; b++) {
-          const baseOffset = b * numClasses;
-          let rowMin = Infinity;
-          let rowMax = -Infinity;
-          let bestClassIdx = -1;
-          let bestAvianScore = -Infinity;
+        for (let c = 0; c < numClasses; c++) {
+          const lbl = labels && c < labels.length ? labels[c] : null;
+          if (lbl?.esNoAviar) continue;
 
-          for (let c = 0; c < numClasses; c++) {
-            const val = logitsData[baseOffset + c];
-            if (val < rowMin) rowMin = val;
-            if (val > rowMax) rowMax = val;
+          const raw = logitsData[c];
+          const prob = esLogits ? 1 / (1 + Math.exp(-raw)) : raw;
+          const esConocida = lbl ? INDICES_CONOCIDOS_GLOB.has(lbl.nombreCientifico.toLowerCase()) : false;
 
-            if (labels && c < labels.length && labels[c].esNoAviar) {
-              continue;
-            }
-            if (val > bestAvianScore) {
-              bestAvianScore = val;
-              bestClassIdx = c;
+          if (prob >= 0.08 || (esConocida && prob >= 0.02)) {
+            candidatos.push({ classIdx: c, prob });
+          }
+        }
+        candidatos.sort((a, b) => b.prob - a.prob);
+        if (candidatos.length > 96) {
+          // Conservar top global + todas las especies conocidas de nuestros catálogos regionales
+          const top = candidatos.slice(0, 64);
+          const topSet = new Set(top.map((c) => c.classIdx));
+          for (let i = 64; i < candidatos.length; i++) {
+            const c = candidatos[i];
+            const lbl = labels && c.classIdx < labels.length ? labels[c.classIdx] : null;
+            if (lbl && INDICES_CONOCIDOS_GLOB.has(lbl.nombreCientifico.toLowerCase()) && !topSet.has(c.classIdx)) {
+              top.push(c);
             }
           }
-
-          if (bestClassIdx < 0) continue;
-
-          const esLogits = rowMin < 0 || rowMax > 1;
-          const prob = esLogits
-            ? 1 / (1 + Math.exp(-bestAvianScore))
-            : bestAvianScore;
-
-          const labelObj = labels && bestClassIdx < labels.length ? labels[bestClassIdx] : null;
-          const threshold = labelObj ? 0.25 : 0.35;
-
-          if (prob >= threshold) {
-            const s0_48k = macroStarts[start + b];
-            const tInicioSeg = s0_48k / BIRDNET_SAMPLE_RATE;
-            const tFinSeg = (s0_48k + BIRDNET_WINDOW_SAMPLES) / BIRDNET_SAMPLE_RATE;
-            const microStart = Math.max(0, Math.floor((tInicioSeg * sampleRate) / microPorPaso));
-            const microEnd = Math.min(
-              analisis.length,
-              Math.ceil((tFinSeg * sampleRate) / microPorPaso),
-            );
-
-            for (let m = microStart; m < microEnd; m++) {
-              const prev = mejorDeteccionPorMicro.get(m);
-              if (!prev || prob > prev.prob) {
-                mejorDeteccionPorMicro.set(m, {
-                  prob,
-                  etiqueta: labelObj?.nombreComun,
-                  especieCientifica: labelObj?.nombreCientifico,
-                });
-              }
-            }
-          }
+          candidatos.length = 0;
+          candidatos.push(...top);
         }
       }
 
-      onProgress?.(0.65 + (end / Math.max(1, macroStarts.length)) * 0.35);
+      macroVentanas.push({
+        tInicioSeg: s0 / BIRDNET_SAMPLE_RATE,
+        tFinSeg: (s0 + BIRDNET_WINDOW_SAMPLES) / BIRDNET_SAMPLE_RATE,
+        candidatos,
+      });
+
+      onProgress?.(0.6 + ((idx + 1) / Math.max(1, macroStarts.length)) * 0.4);
     }
 
-    for (const [m, det] of mejorDeteccionPorMicro.entries()) {
-      const item = analisis[m];
-      if (!item) continue;
-
-      if (det.etiqueta) {
-        if (item.capa === 'aves' || item.actividadVocal >= 0.22 || item.energiaAgudos >= 0.2) {
-          item.capa = 'aves';
-          item.etiqueta = det.etiqueta;
-          item.especieCientifica = det.especieCientifica;
-          item.confianza = Number(Math.min(0.99, det.prob).toFixed(2));
-        }
-      } else if (item.capa === 'aves') {
-        item.confianza = Number(Math.min(0.99, det.prob).toFixed(2));
-      }
+    const cacheEntry: BirdnetPasajeCache = {
+      sampleRate,
+      labels,
+      macroVentanas,
+      provider: 'onnx-wasm',
+    };
+    if (pasajeId) {
+      birdnetCachePorPasaje.set(pasajeId, cacheEntry);
     }
+
+    aplicarCacheBirdnetAVentanas(analisis, cacheEntry, filtroNorm);
 
     onProgress?.(1);
     return {
-      motor: provider,
+      motor: 'onnx-wasm',
       vectores: analisis.map((a) => a.vectorCaracteristicas),
       analisis,
     };
@@ -425,4 +518,171 @@ export async function inferirLotesBioacusticos(
       analisis,
     };
   }
+}
+
+/**
+ * Re-clasifica instantáneamente las etiquetas de un pasaje ya cargado al cambiar
+ * Continente, País o Región, sin obligar al usuario a volver a subir el archivo.
+ */
+export async function reclasificarVentanasConFiltroGeografico(opciones: {
+  pasajeId: string;
+  ventanas: VentanaAcustica[];
+  filtroGeografico: FiltroGeografico;
+  audioBuffer?: AudioBuffer | null;
+  especiesReferencia?: EspecieTerritorial[];
+}): Promise<{
+  ventanas: VentanaAcustica[];
+  fichasEspecies: Record<string, FichaEspecie>;
+  motorUsado: MotorInferencia | 'cache-geografico';
+}> {
+  const {
+    pasajeId,
+    ventanas,
+    filtroGeografico,
+    audioBuffer = null,
+    especiesReferencia = [],
+  } = opciones;
+
+  const filtroNorm = normalizarFiltroGeografico(filtroGeografico);
+  let cache = birdnetCachePorPasaje.get(pasajeId);
+
+  // Si aún no existe caché BirdNET pero hay AudioBuffer y modelo en R2, inferir ahora
+  if (!cache && audioBuffer) {
+    const ch0 = audioBuffer.getChannelData(0);
+    const mono = new Float32Array(audioBuffer.length);
+    if (audioBuffer.numberOfChannels > 1) {
+      const ch1 = audioBuffer.getChannelData(1);
+      for (let i = 0; i < mono.length; i++) mono[i] = 0.5 * (ch0[i] + ch1[i]);
+    } else {
+      mono.set(ch0);
+    }
+
+    const sr = audioBuffer.sampleRate;
+    const winSamples = Math.max(256, Math.round(sr * 0.03));
+    const microVentanas: Array<{ id: number; muestras: Float32Array }> = [];
+    for (let i = 0; i < ventanas.length; i++) {
+      const start = Math.floor(ventanas[i].tInicio * sr);
+      const slice = new Float32Array(winSamples);
+      const avail = Math.max(0, Math.min(winSamples, mono.length - start));
+      if (avail > 0) {
+        slice.set(mono.subarray(start, start + avail));
+      }
+      microVentanas.push({ id: i, muestras: slice });
+    }
+
+    const res = await inferirLotesBioacusticos(microVentanas, {
+      pasajeId,
+      monoSignal: mono,
+      sampleRate: sr,
+      modoEspectral: 'audible',
+      especiesReferencia,
+      filtroGeografico: filtroNorm,
+    });
+    cache = birdnetCachePorPasaje.get(pasajeId);
+
+    if (!cache) {
+      const nextVentanas = ventanas.map((v, i) => {
+        const info = res.analisis[i];
+        if (!info) return v;
+        return {
+          ...v,
+          capa: info.capa,
+          etiqueta: info.etiqueta,
+          especieCientifica: info.especieCientifica,
+          confianza: info.confianza,
+        };
+      });
+      return {
+        ventanas: nextVentanas,
+        fichasEspecies: construirFichasDesdeVentanas(nextVentanas),
+        motorUsado: res.motor,
+      };
+    }
+  }
+
+  if (cache) {
+    const nextVentanas = ventanas.map((v) => ({ ...v }));
+    aplicarCacheBirdnetAVentanas(nextVentanas, cache, filtroNorm);
+    return {
+      ventanas: nextVentanas,
+      fichasEspecies: construirFichasDesdeVentanas(nextVentanas),
+      motorUsado: cache.provider,
+    };
+  }
+
+  // Re-clasificación de respaldo sin archivo ONNX (espectral / diccionario local)
+  const permitidas = obtenerEspeciesPermitidas(filtroNorm);
+  const poolPermitido =
+    permitidas === null
+      ? CATALOGO_ESPECIES_SECANO.filter((e) => !e.esUltrasonico)
+      : CATALOGO_ESPECIES_SECANO.filter(
+          (e) => !e.esUltrasonico && permitidas.has(e.nombreCientifico.toLowerCase()),
+        );
+
+  const nextVentanas = ventanas.map((v) => {
+    if (!v.etiqueta && v.capa !== 'aves') return v;
+    const sci = v.especieCientifica?.trim().toLowerCase() ?? '';
+
+    if (permitidas === null) {
+      if (!v.etiqueta) return v;
+      return {
+        ...v,
+        etiqueta: traducirNombreEspeciePorFiltro(v.especieCientifica, v.etiqueta, filtroNorm),
+      };
+    }
+
+    if (sci && permitidas.has(sci)) {
+      return {
+        ...v,
+        etiqueta: permitidas.get(sci)!,
+      };
+    }
+
+    if (v.capa === 'aves' && v.actividadVocal >= 0.44 && poolPermitido.length > 0) {
+      let best = poolPermitido[0];
+      let bestDist = Infinity;
+      for (const cand of poolPermitido) {
+        const d = Math.abs(cand.frecuenciaTipicaHz - v.centroideHz);
+        if (d < bestDist) {
+          bestDist = d;
+          best = cand;
+        }
+      }
+      if (bestDist <= 1400) {
+        return {
+          ...v,
+          etiqueta: best.nombreComun,
+          especieCientifica: best.nombreCientifico,
+        };
+      }
+    }
+
+    if (v.etiqueta) {
+      return {
+        ...v,
+        etiqueta: undefined,
+        especieCientifica: undefined,
+        confianza: undefined,
+      };
+    }
+    return v;
+  });
+
+  return {
+    ventanas: nextVentanas,
+    fichasEspecies: construirFichasDesdeVentanas(nextVentanas),
+    motorUsado: 'cache-geografico',
+  };
+}
+
+function construirFichasDesdeVentanas(ventanas: VentanaAcustica[]): Record<string, FichaEspecie> {
+  const fichas: Record<string, FichaEspecie> = {};
+  for (const v of ventanas) {
+    if (!v.etiqueta || fichas[v.etiqueta]) continue;
+    const f = buscarFichaEspecie(v.etiqueta, undefined, v.centroideHz, v.especieCientifica);
+    if (f) {
+      fichas[v.etiqueta] = f;
+    }
+  }
+  return fichas;
 }

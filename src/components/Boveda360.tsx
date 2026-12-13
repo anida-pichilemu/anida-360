@@ -55,10 +55,16 @@ import {
   type EspecieDetectadaResumen,
   type SegmentoTimelineMap,
 } from '../audio/speciesExtractor';
+import { reclasificarVentanasConFiltroGeografico } from '../audio/onnxEngine';
+import {
+  FILTRO_GEOGRAFICO_DEFECTO,
+  normalizarFiltroGeografico,
+} from '../data/avifaunaRegiones';
 import { buscarFichaEspecie } from '../data/especiesCatalogo';
 import type {
   CapaAcustica,
   FichaEspecie,
+  FiltroGeografico,
   PasajeJSON,
   TerritorioSecano,
   TipoRegistroPasaje,
@@ -66,6 +72,7 @@ import type {
 } from '../types/bioacustica';
 import { BarraFlotante, type PerfilVistaBoveda } from './BarraFlotante';
 import { FichaEspecieCard } from './FichaEspecieCard';
+import { FiltroGeograficoSelector } from './FiltroGeograficoSelector';
 import { LogoAnida } from './LogoAnida';
 
 export type ModoLimpieza = 'auto' | 'seleccion' | 'pincel' | 'lazo';
@@ -82,6 +89,8 @@ interface Boveda360Props {
   audioUrl: string | null;
   audioBuffer?: AudioBuffer | null;
   territorios: TerritorioSecano[];
+  filtroGeograficoInicial?: FiltroGeografico;
+  onCambiarFiltroGeografico?: (filtro: FiltroGeografico) => void;
   abrirEditorInicial?: boolean;
   onVolverCatalogo: () => void;
   onCambiarTerritorio: (territorioId: string) => void;
@@ -579,6 +588,8 @@ export const Boveda360: React.FC<Boveda360Props> = ({
   audioUrl,
   audioBuffer = null,
   territorios,
+  filtroGeograficoInicial,
+  onCambiarFiltroGeografico,
   abrirEditorInicial = false,
   onVolverCatalogo,
   onCambiarTerritorio,
@@ -636,6 +647,13 @@ export const Boveda360: React.FC<Boveda360Props> = ({
   const [fichasOverrides, setFichasOverrides] = useState<Record<string, FichaEspecie>>(
     () => pasaje.fichasEspecies ?? {},
   );
+  const [filtroGeografico, setFiltroGeografico] = useState<FiltroGeografico>(() =>
+    normalizarFiltroGeografico(
+      pasaje.filtroGeografico ?? filtroGeograficoInicial ?? FILTRO_GEOGRAFICO_DEFECTO,
+    ),
+  );
+  const [reanalizandoGeografia, setReanalizandoGeografia] = useState(false);
+  const [estadoGeografiaMsg, setEstadoGeografiaMsg] = useState<string | null>(null);
   const [mostrarNombres3D, setMostrarNombres3D] = useState(true);
   const [mostrarFicha, setMostrarFicha] = useState(true);
   const [especieSeleccionadaNombre, setEspecieSeleccionadaNombre] = useState<string | null>(null);
@@ -934,6 +952,13 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     setMensajeGuardado(null);
     setVentanasPasaje(pasaje.ventanas);
     setFichasOverrides(pasaje.fichasEspecies ?? {});
+    setFiltroGeografico(
+      normalizarFiltroGeografico(
+        pasaje.filtroGeografico ?? filtroGeograficoInicial ?? FILTRO_GEOGRAFICO_DEFECTO,
+      ),
+    );
+    setReanalizandoGeografia(false);
+    setEstadoGeografiaMsg(null);
     setEspecieAislada(null);
     setEspecieSeleccionadaNombre(pasaje.especiePrincipal?.nombreComun ?? null);
     setReproduciendoAislada(false);
@@ -947,7 +972,7 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     setTiempoActual(0);
     setReproduciendo(false);
     setTooltipNodo(null);
-  }, [pasaje, audioBuffer, abrirEditorInicial, perfilVista]);
+  }, [pasaje, audioBuffer, abrirEditorInicial, perfilVista, filtroGeograficoInicial]);
 
   useEffect(() => {
     if (!adminAutenticado) {
@@ -2776,7 +2801,7 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     }, 350);
 
     const nextVentanas = aplicarLimpiezaInstantanea(
-      pasaje.ventanas,
+      ventanasPasaje,
       spectralCache,
       clamped,
       modoEspectralActivo,
@@ -2922,7 +2947,7 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     const tieneSilenciados = activeMask.some((a) => !a);
     const targetPct = aislamientoPct === 0 && !tieneSilenciados ? 30 : aislamientoPct;
     if (aislamientoPct === 0 && !tieneSilenciados) {
-      const nextVentanas = aplicarLimpiezaInstantanea(pasaje.ventanas, spectralCache, targetPct);
+      const nextVentanas = aplicarLimpiezaInstantanea(ventanasPasaje, spectralCache, targetPct);
       estadoRef.current.needsSpatialRecalc = true;
       setAislamientoPct(targetPct);
       setActiveMask(nextVentanas.map((v) => v.activa !== false));
@@ -2951,7 +2976,7 @@ export const Boveda360: React.FC<Boveda360Props> = ({
 
     const maskToApply =
       aislamientoPct === 0 && !tieneSilenciados
-        ? aplicarLimpiezaInstantanea(pasaje.ventanas, spectralCache, targetPct).map(
+        ? aplicarLimpiezaInstantanea(ventanasPasaje, spectralCache, targetPct).map(
             (v) => v.activa !== false,
           )
         : activeMask;
@@ -3034,6 +3059,7 @@ export const Boveda360: React.FC<Boveda360Props> = ({
       localidad: localidadEditada.trim() || pasaje.localidad,
       descripcion: descripcionEditada.trim() || pasaje.descripcion,
       modoEspectral: modoEspectralLocal,
+      filtroGeografico,
     };
     const mat = construirMatematicaCompletaPasaje(pasajeConMeta, ventanasActivas, puntosActuales, {
       aislamientoPct,
@@ -3043,11 +3069,66 @@ export const Boveda360: React.FC<Boveda360Props> = ({
     });
     return {
       ...mat,
+      filtroGeografico,
       fichasEspecies: {
         ...pasaje.fichasEspecies,
         ...fichasOverrides,
       },
     };
+  };
+
+  const handleCambiarFiltroGeografico = async (nuevoFiltro: FiltroGeografico) => {
+    const filtroNorm = normalizarFiltroGeografico(nuevoFiltro);
+    setFiltroGeografico(filtroNorm);
+    onCambiarFiltroGeografico?.(filtroNorm);
+    if (esUltrasonico) return;
+
+    setReanalizandoGeografia(true);
+    setEstadoGeografiaMsg('Actualizando especies según región…');
+    try {
+      const territorioRef = territorios.find(
+        (t) =>
+          t.localidad.toLowerCase() === (localidadEditada || pasaje.localidad).toLowerCase(),
+      );
+      const res = await reclasificarVentanasConFiltroGeografico({
+        pasajeId: pasaje.id,
+        ventanas: ventanasPasaje,
+        filtroGeografico: filtroNorm,
+        audioBuffer,
+        especiesReferencia: territorioRef?.especies ?? territorios[0]?.especies ?? [],
+      });
+      setVentanasPasaje(res.ventanas);
+      const fichasMerged = { ...fichasOverrides, ...res.fichasEspecies };
+      setFichasOverrides(fichasMerged);
+      const nuevasDetectadas = detectarEspeciesEnPasaje(
+        res.ventanas,
+        pasaje.duracionSeg,
+        fichasMerged,
+      );
+      if (especieAislada && !nuevasDetectadas.some((e) => e.nombreComun === especieAislada)) {
+        setEspecieAislada(null);
+        setReproduciendoAislada(false);
+      }
+      if (
+        !especieSeleccionadaNombre ||
+        !nuevasDetectadas.some((e) => e.nombreComun === especieSeleccionadaNombre)
+      ) {
+        setEspecieSeleccionadaNombre(nuevasDetectadas[0]?.nombreComun ?? null);
+      }
+      setEstadoGeografiaMsg(
+        nuevasDetectadas.length > 0
+          ? `${nuevasDetectadas.length} ${
+              nuevasDetectadas.length === 1 ? 'especie detectada' : 'especies detectadas'
+            } en esta región`
+          : 'Sin coincidencias en la región elegida',
+      );
+    } catch (err) {
+      setEstadoGeografiaMsg(
+        err instanceof Error ? err.message : 'No se pudo re-clasificar la región.',
+      );
+    } finally {
+      setReanalizandoGeografia(false);
+    }
   };
 
   const obtenerBufferLimpioActual = async (): Promise<AudioBuffer | null> => {
@@ -4165,6 +4246,20 @@ export const Boveda360: React.FC<Boveda360Props> = ({
                 <span>Ficha Característica</span>
               </button>
             </div>
+
+            {/* Selector Geográfico en Cascada para re-clasificación BirdNET V2.4 en vivo */}
+            {esEstudio && !esUltrasonico && (
+              <div className="w-[min(360px,calc(100vw-2.5rem))]">
+                <FiltroGeograficoSelector
+                  tema="oscuro"
+                  valor={filtroGeografico}
+                  onChange={(nuevo) => void handleCambiarFiltroGeografico(nuevo)}
+                  reanalizando={reanalizandoGeografia}
+                  mensajeEstado={estadoGeografiaMsg}
+                  onReanalizar={() => void handleCambiarFiltroGeografico(filtroGeografico)}
+                />
+              </div>
+            )}
 
             {/* Panel lateral de Estudio: Especies Detectadas y Extracción Individual */}
             {esEstudio && especiesDetectadas.length > 0 && (

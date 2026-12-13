@@ -21,12 +21,14 @@ import {
   leerEdicionesRecorridosLocales,
 } from '../services/localEditsStore';
 import type {
+  FiltroGeografico,
   ModoEspectral,
   ProgresoProcesamiento,
   RecorridoCloudflare,
   SeccionApp,
   TerritorioSecano,
 } from '../types/bioacustica';
+import { FiltroGeograficoSelector } from './FiltroGeograficoSelector';
 import { HeaderEditorial } from './HeaderEditorial';
 
 interface PortadaCatalogoProps {
@@ -37,6 +39,8 @@ interface PortadaCatalogoProps {
   fuenteCatalogo: 'd1' | 'local';
   procesando: ProgresoProcesamiento | null;
   errorMensaje: string | null;
+  filtroGeografico: FiltroGeografico;
+  onCambiarFiltroGeografico: (filtro: FiltroGeografico) => void;
   onSeleccionarTerritorio: (territorio: TerritorioSecano, perfil?: 'paisajes' | 'estudio') => void;
   onProcesarAudioLocal: (opciones: {
     audioFile: File;
@@ -46,6 +50,7 @@ interface PortadaCatalogoProps {
     onnxFile: File | null;
     modoEspectral?: ModoEspectral;
     perfilDestino?: 'estudio' | 'ultrasonico';
+    filtroGeografico?: FiltroGeografico;
   }) => void;
   onCargarPreprocesado: (
     jsonFile: File,
@@ -80,6 +85,8 @@ export const PortadaCatalogo: React.FC<PortadaCatalogoProps> = ({
   fuenteCatalogo,
   procesando,
   errorMensaje,
+  filtroGeografico,
+  onCambiarFiltroGeografico,
   onSeleccionarTerritorio,
   onProcesarAudioLocal,
   onCargarPreprocesado,
@@ -156,6 +163,7 @@ export const PortadaCatalogo: React.FC<PortadaCatalogoProps> = ({
       onnxFile,
       modoEspectral: 'audible',
       perfilDestino: 'estudio',
+      filtroGeografico,
     });
   };
 
@@ -644,6 +652,13 @@ export const PortadaCatalogo: React.FC<PortadaCatalogoProps> = ({
                         className="w-full border border-[#1b362d]/20 bg-[#f7f4eb] px-3 py-2 text-sm text-[#1b362d] placeholder:text-[#1b362d]/40 focus:border-[#c8a642] focus:outline-none"
                       />
                     </div>
+
+                    <FiltroGeograficoSelector
+                      tema="claro"
+                      valor={filtroGeografico}
+                      onChange={onCambiarFiltroGeografico}
+                      deshabilitado={estaOcupado}
+                    />
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
