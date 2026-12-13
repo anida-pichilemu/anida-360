@@ -4062,9 +4062,9 @@ export const Boveda360: React.FC<Boveda360Props> = ({
             </div>
           )}
 
-          {/* Telemetría en tiempo real, barra vertical de frecuencia y control de Rotación Orbital en esquina superior derecha */}
-          <div className="pointer-events-auto flex flex-col items-end gap-2.5">
-            <div className="flex items-stretch gap-3">
+          {/* Telemetría en tiempo real, controles orbitales y especies detectadas en columna lateral derecha con scroll fluido */}
+          <div className="pointer-events-auto flex flex-col items-end gap-2 max-h-[calc(100vh-2rem)] overflow-y-auto overscroll-contain pr-1 pb-24 anida-scroll-dorado">
+            <div className="flex shrink-0 items-stretch gap-3">
               <div className="flex flex-col items-end justify-between border border-[#c8a642]/30 bg-[#0c1914]/90 px-4 py-2.5 shadow-xl font-mono text-xs tabular-nums">
                 <div className="flex items-center gap-2 text-[#8ba89c]">
                   <span className="text-[10px] uppercase tracking-wider text-[#c8a642]">
@@ -4114,7 +4114,7 @@ export const Boveda360: React.FC<Boveda360Props> = ({
               <button
                 type="button"
                 onClick={() => void handleToggleRalentizado()}
-                className={`flex items-center justify-between gap-3 border px-4 py-2 shadow-xl text-xs transition-colors cursor-pointer ${
+                className={`flex shrink-0 items-center justify-between gap-3 border px-4 py-2 shadow-xl text-xs transition-colors cursor-pointer ${
                   ralentizadoActivo
                     ? 'border-[#d946ef] bg-[#2a1538]/95 text-[#f8fafc]'
                     : 'border-[#8b5cf6]/45 bg-[#0c1914]/94 text-[#f7f4eb] hover:border-[#d946ef]'
@@ -4131,7 +4131,7 @@ export const Boveda360: React.FC<Boveda360Props> = ({
             )}
 
             {/* Pill flotante compacta de Rotación Orbital y Selector de Modos de Giro */}
-            <div className="flex flex-wrap items-center gap-3 border border-[#c8a642]/35 bg-[#0c1914]/94 px-4 py-2.5 shadow-xl text-xs text-[#f7f4eb]">
+            <div className="flex shrink-0 flex-wrap items-center gap-3 border border-[#c8a642]/35 bg-[#0c1914]/94 px-4 py-2.5 shadow-xl text-xs text-[#f7f4eb]">
               <div className="flex items-center gap-2">
                 <label className="flex items-center gap-1.5 cursor-pointer select-none">
                   <input
@@ -4192,7 +4192,7 @@ export const Boveda360: React.FC<Boveda360Props> = ({
             </div>
 
             {/* Slider minimalista de Estela / Lifetime */}
-            <div className="flex items-center justify-between gap-3 border border-[#c8a642]/35 bg-[#0c1914]/94 px-4 py-2 shadow-xl text-xs text-[#f7f4eb]">
+            <div className="flex shrink-0 items-center justify-between gap-3 border border-[#c8a642]/35 bg-[#0c1914]/94 px-4 py-2 shadow-xl text-xs text-[#f7f4eb]">
               <span className="font-editorial font-medium text-[#c8a642] whitespace-nowrap">Estela / Lifetime</span>
               <div className="flex items-center gap-2">
                 <input
@@ -4217,7 +4217,7 @@ export const Boveda360: React.FC<Boveda360Props> = ({
             </div>
 
             {/* Controles elegibles de Visualización: Nombres en 3D y Ficha Característica */}
-            <div className="flex flex-wrap items-center justify-end gap-2">
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setMostrarNombres3D((prev) => !prev)}
@@ -4247,11 +4247,12 @@ export const Boveda360: React.FC<Boveda360Props> = ({
               </button>
             </div>
 
-            {/* Selector Geográfico en Cascada para re-clasificación BirdNET V2.4 en vivo */}
+            {/* Selector Geográfico compacto (acordeón de una línea) para re-clasificación BirdNET V2.4 en vivo */}
             {esEstudio && !esUltrasonico && (
-              <div className="w-[min(360px,calc(100vw-2.5rem))]">
+              <div className="w-[min(360px,calc(100vw-2.5rem))] shrink-0">
                 <FiltroGeograficoSelector
                   tema="oscuro"
+                  compacto
                   valor={filtroGeografico}
                   onChange={(nuevo) => void handleCambiarFiltroGeografico(nuevo)}
                   reanalizando={reanalizandoGeografia}
@@ -4263,7 +4264,7 @@ export const Boveda360: React.FC<Boveda360Props> = ({
 
             {/* Panel lateral de Estudio: Especies Detectadas y Extracción Individual */}
             {esEstudio && especiesDetectadas.length > 0 && (
-              <div className="w-[min(360px,calc(100vw-2.5rem))] border border-[#c8a642]/35 bg-[#0c1914]/94 text-[#f7f4eb] shadow-2xl">
+              <div className="w-[min(360px,calc(100vw-2.5rem))] shrink-0 border border-[#c8a642]/35 bg-[#0c1914]/94 text-[#f7f4eb] shadow-2xl">
                 <button
                   type="button"
                   onClick={() => setMostrarPanelEspecies((prev) => !prev)}
@@ -4281,7 +4282,7 @@ export const Boveda360: React.FC<Boveda360Props> = ({
                 </button>
 
                 {mostrarPanelEspecies && (
-                  <div className="max-h-[42vh] overflow-y-auto divide-y divide-[#f7f4eb]/10">
+                  <div className="divide-y divide-[#f7f4eb]/10">
                     {especiesDetectadas.map((esp) => {
                       const estaAislada = especieAislada === esp.nombreComun;
                       const sonandoEsta = estaAislada && reproduciendoAislada;

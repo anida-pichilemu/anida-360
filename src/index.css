@@ -49,6 +49,29 @@
   border-radius: 9999px;
 }
 
+.anida-scroll-dorado {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(200, 166, 66, 0.65) transparent;
+}
+
+.anida-scroll-dorado::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.anida-scroll-dorado::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.anida-scroll-dorado::-webkit-scrollbar-thumb {
+  background: rgba(200, 166, 66, 0.55);
+  border-radius: 9999px;
+}
+
+.anida-scroll-dorado::-webkit-scrollbar-thumb:hover {
+  background: #c8a642;
+}
+
 /* Estilizado limpio para input[type="range"] de línea de tiempo */
 input[type="range"].anida-slider {
   -webkit-appearance: none;

@@ -1,5 +1,5 @@
-import React, { useMemo } from 'react';
-import { Globe2, RefreshCw } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { ChevronDown, ChevronUp, Globe2, RefreshCw } from 'lucide-react';
 import {
   CONTINENTES_AVIFAUNA,
   describirFiltroGeografico,
@@ -14,6 +14,7 @@ interface FiltroGeograficoSelectorProps {
   valor: FiltroGeografico;
   onChange: (nuevo: FiltroGeografico) => void;
   tema?: 'claro' | 'oscuro';
+  compacto?: boolean;
   deshabilitado?: boolean;
   onReanalizar?: () => void;
   reanalizando?: boolean;
@@ -24,11 +25,14 @@ export const FiltroGeograficoSelector: React.FC<FiltroGeograficoSelectorProps> =
   valor,
   onChange,
   tema = 'claro',
+  compacto = false,
   deshabilitado = false,
   onReanalizar,
   reanalizando = false,
   mensajeEstado = null,
 }) => {
+  const [abierto, setAbierto] = useState(false);
+
   const norm = useMemo(() => normalizarFiltroGeografico(valor), [valor]);
   const paises = useMemo(() => obtenerPaisesPorContinente(norm.continente), [norm.continente]);
   const regiones = useMemo(
@@ -40,6 +44,19 @@ export const FiltroGeograficoSelector: React.FC<FiltroGeograficoSelectorProps> =
     return mapa ? mapa.size : null;
   }, [norm]);
   const resumen = useMemo(() => describirFiltroGeografico(norm), [norm]);
+
+  const resumenCompacto = useMemo(() => {
+    if (norm.continente === 'global') return 'Global · Sin filtro';
+    const paisLabel = paises.find((p) => p.id === norm.pais)?.label;
+    const regionLabel = regiones.find((r) => r.id === norm.region)?.label;
+    if (norm.pais !== 'all' && paisLabel) {
+      if (norm.region === 'all') {
+        return `${paisLabel} · Todas las regiones`;
+      }
+      return `${paisLabel} · ${regionLabel ?? norm.region}`;
+    }
+    return resumen;
+  }, [norm, paises, regiones, resumen]);
 
   const esOscuro = tema === 'oscuro';
 
@@ -73,45 +90,9 @@ export const FiltroGeograficoSelector: React.FC<FiltroGeograficoSelectorProps> =
     });
   };
 
-  return (
-    <div
-      className={
-        esOscuro
-          ? 'border border-[#c8a642]/35 bg-[#0c1914]/94 p-3 text-[#f7f4eb] shadow-2xl'
-          : 'border border-[#1b362d]/15 bg-[#f7f4eb] p-3.5 text-[#1b362d]'
-      }
-    >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <Globe2 className="h-3.5 w-3.5 shrink-0 text-[#c8a642]" />
-          <span
-            className={`text-[11px] font-medium uppercase tracking-wider truncate ${
-              esOscuro ? 'text-[#c8a642]' : 'text-[#1b362d]'
-            }`}
-          >
-            Filtro Geográfico BirdNET V2.4
-          </span>
-        </div>
-
-        <span
-          className={`font-mono text-[10px] whitespace-nowrap shrink-0 ${
-            esOscuro ? 'text-[#8ba89c]' : 'text-[#1b362d]/65'
-          }`}
-        >
-          {especiesCount !== null ? `${especiesCount} taxones` : 'Catálogo global'}
-        </span>
-      </div>
-
-      <p
-        className={`mt-1 text-[11px] truncate ${
-          esOscuro ? 'text-[#f7f4eb]/75' : 'text-[#1b362d]/70'
-        }`}
-        title={resumen}
-      >
-        {resumen}
-      </p>
-
-      <div className={`mt-2.5 grid gap-2 ${esOscuro ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'}`}>
+  const renderSelectores = () => (
+    <>
+      <div className={`grid gap-2 ${esOscuro ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'}`}>
         <div>
           <label
             className={`block text-[10px] uppercase tracking-wider mb-1 ${
@@ -215,6 +196,101 @@ export const FiltroGeograficoSelector: React.FC<FiltroGeograficoSelectorProps> =
           </button>
         </div>
       )}
+    </>
+  );
+
+  if (compacto) {
+    return (
+      <div
+        className={
+          esOscuro
+            ? 'border border-[#c8a642]/35 bg-[#0c1914]/94 text-[#f7f4eb] shadow-2xl'
+            : 'border border-[#1b362d]/15 bg-[#f7f4eb] text-[#1b362d]'
+        }
+      >
+        <button
+          type="button"
+          onClick={() => setAbierto((prev) => !prev)}
+          aria-expanded={abierto}
+          className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
+            esOscuro ? 'hover:bg-[#1b362d]/45' : 'hover:bg-[#ece7d7]/60'
+          }`}
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <Globe2
+              className={`h-3.5 w-3.5 shrink-0 text-[#c8a642] ${reanalizando ? 'animate-spin' : ''}`}
+            />
+            <span className="truncate font-medium">{resumenCompacto}</span>
+          </span>
+
+          <span className="flex items-center gap-1.5 shrink-0">
+            <span
+              className={`font-mono text-[10px] tabular-nums ${
+                esOscuro ? 'text-[#8ba89c]' : 'text-[#1b362d]/65'
+              }`}
+            >
+              {especiesCount !== null ? `${especiesCount}` : 'Global'}
+            </span>
+            {abierto ? (
+              <ChevronUp className="h-3.5 w-3.5 text-[#c8a642]" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5 text-[#c8a642]" />
+            )}
+          </span>
+        </button>
+
+        {abierto && (
+          <div
+            className={`px-3 pb-3 pt-2 border-t ${
+              esOscuro ? 'border-[#f7f4eb]/10' : 'border-[#1b362d]/10'
+            }`}
+          >
+            {renderSelectores()}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={
+        esOscuro
+          ? 'border border-[#c8a642]/35 bg-[#0c1914]/94 p-3 text-[#f7f4eb] shadow-2xl'
+          : 'border border-[#1b362d]/15 bg-[#f7f4eb] p-3.5 text-[#1b362d]'
+      }
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Globe2 className="h-3.5 w-3.5 shrink-0 text-[#c8a642]" />
+          <span
+            className={`text-[11px] font-medium uppercase tracking-wider truncate ${
+              esOscuro ? 'text-[#c8a642]' : 'text-[#1b362d]'
+            }`}
+          >
+            Filtro Geográfico BirdNET V2.4
+          </span>
+        </div>
+
+        <span
+          className={`font-mono text-[10px] whitespace-nowrap shrink-0 ${
+            esOscuro ? 'text-[#8ba89c]' : 'text-[#1b362d]/65'
+          }`}
+        >
+          {especiesCount !== null ? `${especiesCount} taxones` : 'Catálogo global'}
+        </span>
+      </div>
+
+      <p
+        className={`mt-1 mb-2.5 text-[11px] truncate ${
+          esOscuro ? 'text-[#f7f4eb]/75' : 'text-[#1b362d]/70'
+        }`}
+        title={resumen}
+      >
+        {resumen}
+      </p>
+
+      {renderSelectores()}
     </div>
   );
 };
